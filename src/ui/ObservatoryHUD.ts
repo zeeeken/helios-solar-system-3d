@@ -202,8 +202,16 @@ export class ObservatoryHUD {
                 </label>
                 <label class="toggle-row">
                   <span class="toggle-row__text">
+                    <span class="toggle-row__title">星体云雾与粒子特效</span>
+                    <span class="toggle-row__sub">日珥太阳风 · 极光 · 冰环粒子 · 火山羽流</span>
+                  </span>
+                  <input type="checkbox" id="chk-fx" checked />
+                  <span class="switch"></span>
+                </label>
+                <label class="toggle-row">
+                  <span class="toggle-row__text">
                     <span class="toggle-row__title">3D 时空引力势阱</span>
-                    <span class="toggle-row__sub">实时引力势 Φ(x) 曲面弯曲</span>
+                    <span class="toggle-row__sub">极坐标测地曲线与等势面弯曲</span>
                   </span>
                   <input type="checkbox" id="chk-well" />
                   <span class="switch"></span>
@@ -444,6 +452,7 @@ export class ObservatoryHUD {
 
     bindChk('chk-mutual', (v) => (this.physics.enableMutualGravity = v));
     bindChk('chk-gr', (v) => (this.physics.enableGeneralRelativity = v));
+    bindChk('chk-fx', (v) => (this.scene.options.showEffects = v));
     bindChk('chk-well', (v) => (this.scene.options.showGravityWell = v));
     bindChk('chk-kepler', (v) => {
       this.scene.options.showKeplerArea = v;

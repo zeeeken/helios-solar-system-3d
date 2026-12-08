@@ -369,6 +369,8 @@ export const SOLAR_SYSTEM_CATALOG: CelestialBodySpec[] = [
     orbitalPeriodDays: 90_560.0,
     colorHex: '#cdb9a5',
     orbitColorHex: '#a38f82',
+    atmosphereColorHex: '#7eb8ff',
+    atmosphereIntensity: 0.44,
     elements: {
       a: 39.48211675,
       e: 0.2488273,

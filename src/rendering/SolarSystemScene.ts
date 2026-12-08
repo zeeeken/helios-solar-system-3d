@@ -11,13 +11,21 @@ import { SimulationBody, SolarSystemPhysics } from '../physics/integrator';
 import {
   MAX_GRAVITY_SOURCES,
   createAtmosphereMaterial,
+  createAuroraMaterial,
+  createCloudLayerMaterial,
   createEarthMaterial,
+  createGravityWellGeometry,
   createGravityWellMaterial,
   createMilkyWayMaterial,
+  createParticleStreamMaterial,
   createPlanetaryRingMaterial,
+  createRingParticlesMaterial,
+  createSolarProminenceMaterial,
+  createSolarWindMaterial,
   createStarfieldMaterial,
   createSunCoronaMaterial,
   createSunMaterial,
+  createSurfacePlumeMaterial,
 } from './shaders';
 import {
   createPlanetaryRingTexture,
@@ -43,6 +51,7 @@ export interface SceneVisualOptions {
   showGravityWell: boolean;
   showEclipticGrid: boolean;
   showBelts: boolean;
+  showEffects: boolean;
   showVectors: boolean;
   showKeplerArea: boolean;
   showBarycenter: boolean;
@@ -56,6 +65,7 @@ interface BodyVisual {
   mesh: THREE.Mesh;
   hitMesh: THREE.Mesh;
   cloudsMesh?: THREE.Mesh;
+  cloudMat?: THREE.ShaderMaterial;
   atmosphereMesh?: THREE.Mesh;
   atmosphereMat?: THREE.ShaderMaterial;
   earthMat?: THREE.ShaderMaterial;
@@ -68,6 +78,14 @@ interface BodyVisual {
   cometTailGroup?: THREE.Group;
   ionTailMesh?: THREE.Mesh;
   dustTailMesh?: THREE.Mesh;
+  // Bespoke per-body particle, aurora, prominence & mist layers
+  fxGroup: THREE.Group;
+  fxShaderMats: THREE.ShaderMaterial[];
+  ringParticleMats: THREE.ShaderMaterial[];
+  solarWindMat?: THREE.ShaderMaterial;
+  ionStreamMat?: THREE.ShaderMaterial;
+  dustStreamMat?: THREE.ShaderMaterial;
+  sodiumTailMat?: THREE.ShaderMaterial;
   orbitLine?: THREE.Line;
   trailLine: THREE.Line;
   trailPositions: Float32Array;
@@ -111,6 +129,7 @@ export class SolarSystemScene {
     showGravityWell: false,
     showEclipticGrid: false,
     showBelts: true,
+    showEffects: true,
     showVectors: false,
     showKeplerArea: false,
     showBarycenter: false,
@@ -236,12 +255,11 @@ export class SolarSystemScene {
     this.starMaterial = createStarfieldMaterial();
     this.buildStarfield();
 
-    // Spacetime curvature gravity well mesh
+    // Spacetime curvature gravity well mesh (high-density polar-curved relativistic fabric)
     this.gravityWellMat = createGravityWellMaterial();
-    const wellGeo = new THREE.PlaneGeometry(540, 540, 150, 150);
-    wellGeo.rotateX(-Math.PI / 2);
+    const wellGeo = createGravityWellGeometry(240, 176, 224);
     this.gravityWellMesh = new THREE.Mesh(wellGeo, this.gravityWellMat);
-    this.gravityWellMesh.position.y = -4.2;
+    this.gravityWellMesh.position.y = -3.0;
     this.gravityWellMesh.visible = this.options.showGravityWell;
     this.scene.add(this.gravityWellMesh);
 
@@ -601,6 +619,7 @@ export class SolarSystemScene {
     let coronaMat: THREE.ShaderMaterial | undefined;
     let glowSprite: THREE.Sprite | undefined;
     let cloudsMesh: THREE.Mesh | undefined;
+    let cloudMat: THREE.ShaderMaterial | undefined;
     let atmosphereMesh: THREE.Mesh | undefined;
     let atmosphereMat: THREE.ShaderMaterial | undefined;
     let earthMat: THREE.ShaderMaterial | undefined;
@@ -610,6 +629,14 @@ export class SolarSystemScene {
     let ionTailMesh: THREE.Mesh | undefined;
     let dustTailMesh: THREE.Mesh | undefined;
 
+    const fxGroup = new THREE.Group();
+    const fxShaderMats: THREE.ShaderMaterial[] = [];
+    const ringParticleMats: THREE.ShaderMaterial[] = [];
+    let solarWindMat: THREE.ShaderMaterial | undefined;
+    let ionStreamMat: THREE.ShaderMaterial | undefined;
+    let dustStreamMat: THREE.ShaderMaterial | undefined;
+    let sodiumTailMat: THREE.ShaderMaterial | undefined;
+
     if (spec.id === 'sun') {
       sunMat = createSunMaterial();
       mesh = new THREE.Mesh(this.unitSphereGeo, sunMat);
@@ -617,13 +644,14 @@ export class SolarSystemScene {
 
       coronaMat = createSunCoronaMaterial();
       coronaMesh = new THREE.Mesh(this.unitSphereGeo, coronaMat);
-      coronaMesh.scale.setScalar(1.24);
+      coronaMesh.scale.setScalar(1.25);
       root.add(coronaMesh);
 
       const haloTex = createRadialGlowTexture(
-        'rgba(255, 248, 224, 0.92)',
-        'rgba(255, 174, 72, 0.36)',
-        'rgba(255, 92, 16, 0.0)'
+        'rgba(255, 248, 224, 0.90)',
+        'rgba(255, 172, 68, 0.34)',
+        'rgba(255, 90, 16, 0.0)',
+        'rgba(255, 130, 40, 0.08)'
       );
       const spriteMat = new THREE.SpriteMaterial({
         map: haloTex,
@@ -634,53 +662,190 @@ export class SolarSystemScene {
       glowSprite = new THREE.Sprite(spriteMat);
       glowSprite.scale.setScalar(radius * 5.6);
       root.add(glowSprite);
+
+      // 4 Magnetic Solar Prominence Plasma Arches leaping from active latitudes
+      const promConfigs = [
+        { lon: 0.4, lat: 0.28, span: 0.42, arch: 1.24, tilt: 0.3 },
+        { lon: 2.1, lat: -0.22, span: 0.36, arch: 1.20, tilt: -0.4 },
+        { lon: 3.9, lat: 0.18, span: 0.48, arch: 1.28, tilt: 0.2 },
+        { lon: 5.2, lat: -0.32, span: 0.38, arch: 1.22, tilt: -0.25 },
+      ];
+      const promGroup = new THREE.Group();
+      promConfigs.forEach((cfg, idx) => {
+        const ptOnSphere = (lat: number, lon: number, r: number) =>
+          new THREE.Vector3(
+            r * Math.cos(lat) * Math.cos(lon),
+            r * Math.sin(lat),
+            r * Math.cos(lat) * Math.sin(lon)
+          );
+        const p0 = ptOnSphere(cfg.lat - cfg.span * 0.25, cfg.lon - cfg.span * 0.5, 0.98);
+        const p1 = ptOnSphere(cfg.lat + cfg.tilt * 0.22, cfg.lon - cfg.span * 0.2, cfg.arch);
+        const p2 = ptOnSphere(cfg.lat + cfg.tilt * 0.25, cfg.lon + cfg.span * 0.2, cfg.arch * 1.02);
+        const p3 = ptOnSphere(cfg.lat + cfg.span * 0.25, cfg.lon + cfg.span * 0.5, 0.98);
+        const curve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
+        const tubeGeo = new THREE.TubeGeometry(curve, 36, 0.032, 10, false);
+        const pMat = createSolarProminenceMaterial();
+        pMat.uniforms.uPhase.value = idx * 1.7;
+        fxShaderMats.push(pMat);
+        promGroup.add(new THREE.Mesh(tubeGeo, pMat));
+      });
+      tiltGroup.add(promGroup);
+      promGroup.userData.isFx = true;
+
+      // GPU Parker-spiral Solar Wind Particle Stream (650 energetic motes)
+      const windPoints = this.createSolarWindPoints(650);
+      solarWindMat = windPoints.material as THREE.ShaderMaterial;
+      solarWindMat.uniforms.uBaseRadius.value = radius;
+      fxShaderMats.push(solarWindMat);
+      fxGroup.add(windPoints);
     } else if (spec.id === 'earth') {
       const tex = getPlanetTextures('earth');
-      earthMat = createEarthMaterial(tex.map, tex.nightMap!, tex.roughnessMap!);
+      earthMat = createEarthMaterial(tex.map, tex.nightMap!, tex.roughnessMap!, tex.bumpMap!);
       mesh = new THREE.Mesh(this.unitSphereGeo, earthMat);
       tiltGroup.add(mesh);
 
-      // Separately rotating translucent cloud layer
-      const cloudMat = new THREE.MeshStandardMaterial({
-        map: tex.cloudsMap,
-        transparent: true,
-        opacity: 0.82,
-        depthWrite: false,
-        roughness: 0.92,
+      // Upgraded volumetric-feel cloud deck with warm sunset terminator & moonlit night side
+      cloudMat = createCloudLayerMaterial({
+        cloudMap: tex.cloudsMap,
+        colorHex: '#f6f9ff',
+        sunsetColorHex: '#ff9662',
+        opacity: 0.86,
       });
       cloudsMesh = new THREE.Mesh(this.unitSphereGeo, cloudMat);
-      cloudsMesh.scale.setScalar(1.016);
+      cloudsMesh.scale.setScalar(1.018);
       tiltGroup.add(cloudsMesh);
+
+      // Shimmering North & South Polar Aurora Borealis / Australis Curtains
+      const auroraGroup = this.createPolarAuroras('#3ef5a8', '#8a6cff', 0.78);
+      auroraGroup.userData.isFx = true;
+      auroraGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).material instanceof THREE.ShaderMaterial) {
+          fxShaderMats.push((obj as THREE.Mesh).material as THREE.ShaderMaterial);
+        }
+      });
+      tiltGroup.add(auroraGroup);
     } else {
       const tex = getPlanetTextures(spec.id);
       const isMoonOrSmall = spec.category === 'moon' || spec.category === 'comet';
       const mat = new THREE.MeshStandardMaterial({
         map: tex.map,
         bumpMap: tex.bumpMap,
-        bumpScale: spec.id === 'mercury' || spec.id === 'moon' || spec.id === 'mars' ? 0.045 : 0.02,
-        roughness: spec.category === 'planet' && (spec.id === 'jupiter' || spec.id === 'saturn' || spec.id === 'uranus' || spec.id === 'neptune') ? 0.72 : 0.88,
+        bumpScale: spec.id === 'mercury' || spec.id === 'moon' || spec.id === 'mars' ? 0.048 : 0.022,
+        roughness:
+          spec.category === 'planet' &&
+          (spec.id === 'jupiter' || spec.id === 'saturn' || spec.id === 'uranus' || spec.id === 'neptune')
+            ? 0.72
+            : 0.88,
         metalness: 0.04,
       });
       mesh = new THREE.Mesh(isMoonOrSmall ? this.lowSphereGeo : this.unitSphereGeo, mat);
       if (spec.category === 'comet') {
-        // Slightly irregular potato-like comet nucleus (like 1P/Halley 15x8x8 km)
         mesh.scale.set(1.35, 0.82, 0.92);
       }
       tiltGroup.add(mesh);
+
+      // Tailored atmospheric cloud / mist / haze shells per celestial body
+      const mistPreset: Record<
+        string,
+        { scale: number; color: string; sunset: string; opacity: number; band: number; speed: number; cov: number }
+      > = {
+        venus: { scale: 1.028, color: '#fae0a8', sunset: '#e68c42', opacity: 0.48, band: 2.6, speed: 0.22, cov: 0.62 },
+        mars: { scale: 1.024, color: '#ebad88', sunset: '#cc6034', opacity: 0.26, band: 1.8, speed: 0.12, cov: 0.38 },
+        jupiter: { scale: 1.016, color: '#f4dcc0', sunset: '#d47c4a', opacity: 0.30, band: 4.8, speed: 0.18, cov: 0.44 },
+        saturn: { scale: 1.018, color: '#f4e2b8', sunset: '#d9a45b', opacity: 0.26, band: 4.2, speed: 0.14, cov: 0.40 },
+        uranus: { scale: 1.022, color: '#b4f4fa', sunset: '#5eb8d8', opacity: 0.34, band: 3.0, speed: 0.12, cov: 0.48 },
+        neptune: { scale: 1.022, color: '#d4ecff', sunset: '#5a8dff', opacity: 0.42, band: 5.4, speed: 0.30, cov: 0.34 },
+        titan: { scale: 1.046, color: '#f5be6b', sunset: '#d46b28', opacity: 0.54, band: 2.1, speed: 0.10, cov: 0.68 },
+      };
+
+      const mp = mistPreset[spec.id];
+      if (mp) {
+        cloudMat = createCloudLayerMaterial({
+          colorHex: mp.color,
+          sunsetColorHex: mp.sunset,
+          opacity: mp.opacity,
+          bandStretch: mp.band,
+          flowSpeed: mp.speed,
+          coverage: mp.cov,
+        });
+        cloudsMesh = new THREE.Mesh(this.lowSphereGeo, cloudMat);
+        cloudsMesh.scale.setScalar(mp.scale);
+        cloudsMesh.userData.isFx = true;
+        tiltGroup.add(cloudsMesh);
+      }
+
+      // Bespoke per-body particle & magnetic aurora features
+      if (spec.id === 'mercury') {
+        // Real anti-solar golden-amber sodium exosphere tail
+        const sodiumPts = this.createStreamPoints(220, '#ffd47a', '#ff8e3c', 0.38);
+        sodiumTailMat = sodiumPts.material as THREE.ShaderMaterial;
+        sodiumTailMat.uniforms.uSpread.value = 0.18;
+        fxShaderMats.push(sodiumTailMat);
+        fxGroup.add(sodiumPts);
+      } else if (spec.id === 'mars') {
+        // Subtle sunlit Martian atmospheric dust motes
+        const dustPts = this.createSurfacePlumePoints(160, '#f0aa78', '#b85a32', 0.11, 0.36, false);
+        dustPts.userData.isFx = true;
+        fxShaderMats.push(dustPts.material as THREE.ShaderMaterial);
+        tiltGroup.add(dustPts);
+      } else if (spec.id === 'jupiter') {
+        // Electric UV-cyan polar auroral ovals + faint gossamer dust ring
+        const jAurora = this.createPolarAuroras('#54e8ff', '#9c6bff', 0.72);
+        jAurora.userData.isFx = true;
+        jAurora.traverse((obj) => {
+          if ((obj as THREE.Mesh).material instanceof THREE.ShaderMaterial) {
+            fxShaderMats.push((obj as THREE.Mesh).material as THREE.ShaderMaterial);
+          }
+        });
+        tiltGroup.add(jAurora);
+
+        const jRingPts = this.createRingParticlePoints(420, 1.28, 1.82, '#d8b68c', 0.28, false);
+        jRingPts.userData.isFx = true;
+        ringParticleMats.push(jRingPts.material as THREE.ShaderMaterial);
+        fxShaderMats.push(jRingPts.material as THREE.ShaderMaterial);
+        tiltGroup.add(jRingPts);
+      } else if (spec.id === 'neptune') {
+        // Faint Adams ring arcs dust particles
+        const nRingPts = this.createRingParticlePoints(240, 1.55, 1.92, '#7cb4ff', 0.34, false);
+        nRingPts.userData.isFx = true;
+        ringParticleMats.push(nRingPts.material as THREE.ShaderMaterial);
+        fxShaderMats.push(nRingPts.material as THREE.ShaderMaterial);
+        tiltGroup.add(nRingPts);
+      } else if (spec.id === 'pluto') {
+        // Sublimating pale-blue nitrogen ice haze motes
+        const pMotes = this.createSurfacePlumePoints(110, '#c2e4ff', '#78a8e8', 0.18, 0.38, false);
+        pMotes.userData.isFx = true;
+        fxShaderMats.push(pMotes.material as THREE.ShaderMaterial);
+        tiltGroup.add(pMotes);
+      } else if (spec.id === 'io') {
+        // Active sulfurous volcanic ballistic umbrella plumes!
+        const ioPlumes = this.createSurfacePlumePoints(240, '#fff27a', '#ff6426', 0.38, 0.88, true);
+        ioPlumes.userData.isFx = true;
+        fxShaderMats.push(ioPlumes.material as THREE.ShaderMaterial);
+        tiltGroup.add(ioPlumes);
+      }
     }
 
-    // Physical Rayleigh atmospheric halo
+    // Physical Rayleigh/Mie dual-tone atmospheric halo
     if (spec.atmosphereColorHex) {
+      const sunsetMap: Record<string, string> = {
+        earth: '#ff8e52',
+        venus: '#f29a4b',
+        mars: '#c95c32',
+        titan: '#d46224',
+        pluto: '#a6d6ff',
+      };
       atmosphereMat = createAtmosphereMaterial(
         spec.atmosphereColorHex,
-        spec.atmosphereIntensity ?? 0.7
+        spec.atmosphereIntensity ?? 0.7,
+        sunsetMap[spec.id]
       );
       atmosphereMesh = new THREE.Mesh(this.lowSphereGeo, atmosphereMat);
-      atmosphereMesh.scale.setScalar(1.068);
+      atmosphereMesh.scale.setScalar(spec.id === 'titan' ? 1.095 : 1.072);
       tiltGroup.add(atmosphereMesh);
     }
 
-    // Planetary Rings (Saturn & Uranus) with real-time planet shadow casting!
+    // Planetary Rings (Saturn & Uranus) with real-time planet shadow casting + sparkling ice-crystal particles!
     if (spec.hasRings && spec.ringInnerRatio && spec.ringOuterRatio) {
       const ringKind = spec.id === 'uranus' ? 'uranus' : 'saturn';
       const ringTex = createPlanetaryRingTexture(ringKind);
@@ -689,14 +854,62 @@ export class SolarSystemScene {
       ringMesh = new THREE.Mesh(ringGeo, ringMat);
       ringMesh.rotation.x = Math.PI / 2;
       tiltGroup.add(ringMesh);
+
+      const sparkleCount = ringKind === 'saturn' ? 1400 : 380;
+      const sparkleColor = ringKind === 'saturn' ? '#fff3d6' : '#b8eeff';
+      const ringPts = this.createRingParticlePoints(
+        sparkleCount,
+        spec.ringInnerRatio * 1.04,
+        spec.ringOuterRatio * 0.97,
+        sparkleColor,
+        ringKind === 'saturn' ? 0.78 : 0.56,
+        ringKind === 'saturn'
+      );
+      ringPts.userData.isFx = true;
+      ringParticleMats.push(ringPts.material as THREE.ShaderMaterial);
+      fxShaderMats.push(ringPts.material as THREE.ShaderMaterial);
+      tiltGroup.add(ringPts);
+
+      // Soft translucent outer E-ring icy mist halo for Saturn
+      if (ringKind === 'saturn') {
+        const eRingGeo = new THREE.RingGeometry(spec.ringOuterRatio * 1.02, spec.ringOuterRatio * 1.38, 96, 1);
+        const eRingMat = new THREE.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          vertexShader: /* glsl */ `
+            varying vec3 vPos;
+            void main() {
+              vPos = position;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: /* glsl */ `
+            varying vec3 vPos;
+            void main() {
+              float r = length(vPos.xy);
+              float t = clamp((r - 2.43) / 0.85, 0.0, 1.0);
+              float band = sin(t * 3.14159265);
+              float alpha = pow(band, 1.8) * 0.14;
+              gl_FragColor = vec4(vec3(0.68, 0.86, 1.0) * alpha * 1.2, alpha);
+            }
+          `,
+        });
+        const eRingMesh = new THREE.Mesh(eRingGeo, eRingMat);
+        eRingMesh.rotation.x = Math.PI / 2;
+        eRingMesh.userData.isFx = true;
+        tiltGroup.add(eRingMesh);
+      }
     }
 
-    // Comet Coma + Dual Anti-Solar Ion Tail & Curved Dust Tail
+    // Comet Coma + Dual Volumetric Cones + GPU Streaming Ion & Dust Particle Tails
     if (spec.category === 'comet') {
       const comaTex = createRadialGlowTexture(
-        'rgba(210, 252, 255, 0.95)',
-        'rgba(105, 224, 255, 0.42)',
-        'rgba(55, 160, 255, 0.0)'
+        'rgba(220, 253, 255, 0.95)',
+        'rgba(105, 224, 255, 0.38)',
+        'rgba(55, 160, 255, 0.0)',
+        'rgba(65, 190, 255, 0.08)'
       );
       glowSprite = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -706,13 +919,12 @@ export class SolarSystemScene {
           depthWrite: false,
         })
       );
-      glowSprite.scale.setScalar(radius * 7.5);
+      glowSprite.scale.setScalar(radius * 7.8);
       root.add(glowSprite);
 
       cometTailGroup = new THREE.Group();
       const createTailCone = (colorHex: string, opacity: number, widthRatio: number) => {
-        // Cone with tip at origin extending along +Z
-        const geo = new THREE.ConeGeometry(widthRatio, 1, 20, 1, true);
+        const geo = new THREE.ConeGeometry(widthRatio, 1, 28, 1, true);
         geo.translate(0, -0.5, 0);
         geo.rotateX(-Math.PI / 2);
         const mat = new THREE.ShaderMaterial({
@@ -726,32 +938,55 @@ export class SolarSystemScene {
           side: THREE.DoubleSide,
           vertexShader: /* glsl */ `
             varying vec2 vUv;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
             void main() {
               vUv = uv;
-              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
             }
           `,
           fragmentShader: /* glsl */ `
             uniform vec3 uColor;
             uniform float uOpacity;
             varying vec2 vUv;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
             void main() {
-              // Fade cleanly from coma tip (vUv.y = 1) down to wispy tail end (vUv.y = 0)
-              float along = pow(clamp(vUv.y, 0.0, 1.0), 1.75);
-              float alpha = along * uOpacity;
-              gl_FragColor = vec4(uColor * (1.2 * alpha), alpha);
+              // Soft volumetric Fresnel feathering removes sharp geometric cone silhouettes
+              float edgeSoft = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 2.25);
+              float along = pow(clamp(vUv.y, 0.0, 1.0), 1.95) * smoothstep(1.0, 0.90, vUv.y);
+              float alpha = along * edgeSoft * uOpacity;
+              gl_FragColor = vec4(uColor * (1.25 * alpha), alpha);
             }
           `,
         });
         return new THREE.Mesh(geo, mat);
       };
 
-      ionTailMesh = createTailCone('#6be8ff', 0.65, 0.07);
-      dustTailMesh = createTailCone('#ffe2b0', 0.42, 0.16);
+      ionTailMesh = createTailCone('#6be8ff', 0.42, 0.085);
+      dustTailMesh = createTailCone('#ffe2b0', 0.30, 0.20);
       cometTailGroup.add(ionTailMesh);
       cometTailGroup.add(dustTailMesh);
       root.add(cometTailGroup);
+
+      // Streaming GPU Ion & Dust Particles flowing off the comet nucleus
+      const ionPts = this.createStreamPoints(360, '#d8feff', '#38c8ff', 0.85);
+      ionStreamMat = ionPts.material as THREE.ShaderMaterial;
+      ionStreamMat.uniforms.uSpread.value = 0.075;
+      fxShaderMats.push(ionStreamMat);
+      fxGroup.add(ionPts);
+
+      const dustPts = this.createStreamPoints(300, '#fff3d6', '#f2a44c', 0.65);
+      dustStreamMat = dustPts.material as THREE.ShaderMaterial;
+      dustStreamMat.uniforms.uSpread.value = 0.22;
+      fxShaderMats.push(dustStreamMat);
+      fxGroup.add(dustPts);
     }
+
+    root.add(fxGroup);
 
     // Invisible larger raycast hit sphere for effortless clicking
     const hitMesh = new THREE.Mesh(
@@ -823,6 +1058,7 @@ export class SolarSystemScene {
       mesh,
       hitMesh,
       cloudsMesh,
+      cloudMat,
       atmosphereMesh,
       atmosphereMat,
       earthMat,
@@ -835,6 +1071,13 @@ export class SolarSystemScene {
       cometTailGroup,
       ionTailMesh,
       dustTailMesh,
+      fxGroup,
+      fxShaderMats,
+      ringParticleMats,
+      solarWindMat,
+      ionStreamMat,
+      dustStreamMat,
+      sodiumTailMat,
       orbitLine,
       trailLine,
       trailPositions,
@@ -844,6 +1087,222 @@ export class SolarSystemScene {
       labelEl,
       baseRadius: radius,
     };
+  }
+
+  private createSolarWindPoints(count: number): THREE.Points {
+    const positions = new Float32Array(count * 3);
+    const dirs = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+    const speeds = new Float32Array(count);
+    const sizes = new Float32Array(count);
+
+    let s = 314159;
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    for (let i = 0; i < count; i++) {
+      // Slightly concentrated near the solar equatorial streamer belt
+      const u = (rand() * 2 - 1) * 0.85;
+      const phi = rand() * TWO_PI;
+      const rHoriz = Math.sqrt(Math.max(0, 1 - u * u));
+      dirs[i * 3] = rHoriz * Math.cos(phi);
+      dirs[i * 3 + 1] = u;
+      dirs[i * 3 + 2] = rHoriz * Math.sin(phi);
+      seeds[i] = rand();
+      speeds[i] = 0.65 + rand() * 0.9;
+      sizes[i] = 1.6 + Math.pow(rand(), 1.8) * 3.4;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aDir', new THREE.BufferAttribute(dirs, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+    const pts = new THREE.Points(geo, createSolarWindMaterial());
+    pts.frustumCulled = false;
+    return pts;
+  }
+
+  private createPolarAuroras(colorLowHex: string, colorHighHex: string, intensity: number): THREE.Group {
+    const group = new THREE.Group();
+    const northGeo = new THREE.CylinderGeometry(0.42, 0.35, 0.14, 72, 1, true);
+    const southGeo = new THREE.CylinderGeometry(0.35, 0.42, 0.14, 72, 1, true);
+    const mat = createAuroraMaterial(colorLowHex, colorHighHex, intensity);
+
+    const north = new THREE.Mesh(northGeo, mat);
+    north.position.y = 0.935;
+    const south = new THREE.Mesh(southGeo, mat);
+    south.position.y = -0.935;
+
+    group.add(north, south);
+    return group;
+  }
+
+  private createRingParticlePoints(
+    count: number,
+    innerR: number,
+    outerR: number,
+    colorHex: string,
+    opacity: number,
+    withCassiniGap: boolean
+  ): THREE.Points {
+    const positions = new Float32Array(count * 3);
+    const radii = new Float32Array(count);
+    const angles = new Float32Array(count);
+    const heights = new Float32Array(count);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
+
+    let s = 884213 + count;
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    for (let i = 0; i < count; i++) {
+      let t = rand();
+      // Preserve Saturn's iconic Cassini Division gap (t in [0.60, 0.68])
+      if (withCassiniGap && t > 0.60 && t < 0.68) {
+        t = t < 0.64 ? 0.28 + rand() * 0.30 : 0.69 + rand() * 0.24;
+      }
+      radii[i] = innerR + t * (outerR - innerR);
+      angles[i] = rand() * TWO_PI;
+      heights[i] = (rand() - 0.5) * 0.022;
+      sizes[i] = 1.2 + Math.pow(rand(), 2.2) * 3.0;
+      phases[i] = rand() * TWO_PI;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aRadius', new THREE.BufferAttribute(radii, 1));
+    geo.setAttribute('aAngle', new THREE.BufferAttribute(angles, 1));
+    geo.setAttribute('aHeight', new THREE.BufferAttribute(heights, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+
+    const pts = new THREE.Points(geo, createRingParticlesMaterial(colorHex, opacity));
+    pts.frustumCulled = false;
+    return pts;
+  }
+
+  private createStreamPoints(
+    count: number,
+    colorStartHex: string,
+    colorEndHex: string,
+    opacity: number
+  ): THREE.Points {
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+    const offsets = new Float32Array(count * 2);
+    const speeds = new Float32Array(count);
+    const sizes = new Float32Array(count);
+
+    let s = 551293 + count;
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    for (let i = 0; i < count; i++) {
+      const ang = rand() * TWO_PI;
+      const rad = Math.sqrt(rand());
+      seeds[i] = rand();
+      offsets[i * 2] = Math.cos(ang) * rad;
+      offsets[i * 2 + 1] = Math.sin(ang) * rad;
+      speeds[i] = 0.65 + rand() * 0.95;
+      sizes[i] = 1.4 + Math.pow(rand(), 1.9) * 3.2;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    geo.setAttribute('aOffset', new THREE.BufferAttribute(offsets, 2));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+    const pts = new THREE.Points(geo, createParticleStreamMaterial(colorStartHex, colorEndHex, opacity));
+    pts.frustumCulled = false;
+    return pts;
+  }
+
+  private createSurfacePlumePoints(
+    count: number,
+    colorStartHex: string,
+    colorEndHex: string,
+    maxAlt: number,
+    opacity: number,
+    clusteredVolcanoes: boolean
+  ): THREE.Points {
+    const positions = new Float32Array(count * 3);
+    const origins = new Float32Array(count * 3);
+    const tangents = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+    const speeds = new Float32Array(count);
+    const sizes = new Float32Array(count);
+
+    let s = 77319 + count;
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    // 5 major volcanic vents for Io (Pele, Loki Patera, Prometheus, Tvashtar, Amirani)
+    const vents = [
+      new THREE.Vector3(0.82, -0.32, 0.48).normalize(),
+      new THREE.Vector3(-0.74, 0.22, 0.64).normalize(),
+      new THREE.Vector3(0.18, 0.88, -0.44).normalize(),
+      new THREE.Vector3(-0.35, -0.58, -0.73).normalize(),
+      new THREE.Vector3(0.55, 0.12, -0.82).normalize(),
+    ];
+
+    const vTmp = new THREE.Vector3();
+    const tTmp = new THREE.Vector3();
+
+    for (let i = 0; i < count; i++) {
+      if (clusteredVolcanoes) {
+        const vent = vents[i % vents.length];
+        vTmp.copy(vent).add(new THREE.Vector3((rand() - 0.5) * 0.08, (rand() - 0.5) * 0.08, (rand() - 0.5) * 0.08)).normalize();
+      } else {
+        const u = rand() * 2 - 1;
+        const phi = rand() * TWO_PI;
+        const rh = Math.sqrt(Math.max(0, 1 - u * u));
+        vTmp.set(rh * Math.cos(phi), u, rh * Math.sin(phi));
+      }
+
+      // Random tangent direction perpendicular to surface normal for ballistic umbrella fan
+      const ref = Math.abs(vTmp.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+      const b1 = new THREE.Vector3().crossVectors(ref, vTmp).normalize();
+      const b2 = new THREE.Vector3().crossVectors(vTmp, b1).normalize();
+      const tangAngle = rand() * TWO_PI;
+      tTmp.copy(b1).multiplyScalar(Math.cos(tangAngle)).addScaledVector(b2, Math.sin(tangAngle));
+
+      origins[i * 3] = vTmp.x;
+      origins[i * 3 + 1] = vTmp.y;
+      origins[i * 3 + 2] = vTmp.z;
+      tangents[i * 3] = tTmp.x;
+      tangents[i * 3 + 1] = tTmp.y;
+      tangents[i * 3 + 2] = tTmp.z;
+
+      seeds[i] = rand();
+      speeds[i] = 0.55 + rand() * 0.85;
+      sizes[i] = 1.4 + rand() * 2.6;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aOrigin', new THREE.BufferAttribute(origins, 3));
+    geo.setAttribute('aTangent', new THREE.BufferAttribute(tangents, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+    const pts = new THREE.Points(geo, createSurfacePlumeMaterial(colorStartHex, colorEndHex, maxAlt, opacity));
+    pts.frustumCulled = false;
+    return pts;
   }
 
   private createOrbitLine(spec: CelestialBodySpec): THREE.Line {
@@ -900,9 +1359,10 @@ export class SolarSystemScene {
       vis.baseRadius = r;
       vis.tiltGroup.scale.setScalar(r);
       vis.hitMesh.scale.setScalar(Math.max(1.35, 2.2 / Math.max(r, 0.25)));
-      if (vis.coronaMesh) vis.coronaMesh.scale.setScalar(r * 1.24);
+      if (vis.coronaMesh) vis.coronaMesh.scale.setScalar(r * 1.25);
+      if (vis.solarWindMat) vis.solarWindMat.uniforms.uBaseRadius.value = r;
       if (vis.glowSprite) {
-        vis.glowSprite.scale.setScalar(body.spec.id === 'sun' ? r * 5.6 : r * 7.5);
+        vis.glowSprite.scale.setScalar(body.spec.id === 'sun' ? r * 5.6 : r * 7.8);
       }
       if (vis.orbitLine) {
         this.updateOrbitGeometry(vis.orbitLine, body.spec);
@@ -1036,7 +1496,26 @@ export class SolarSystemScene {
       mapHeliocentricVec3(body.pos, mode, vis.root.position);
       vis.mesh.rotation.y = body.rotationAngle;
       if (vis.cloudsMesh) {
-        vis.cloudsMesh.rotation.y = body.rotationAngle * 1.14 + this.elapsedRealTime * 0.012;
+        vis.cloudsMesh.rotation.y = body.rotationAngle * 1.14 + this.elapsedRealTime * 0.015;
+      }
+
+      // Toggle & animate bespoke per-body particles, clouds, auroras & prominences
+      const fxOn = this.options.showEffects;
+      vis.fxGroup.visible = fxOn;
+      for (const child of vis.tiltGroup.children) {
+        if (child.userData.isFx) child.visible = fxOn;
+      }
+      if (vis.cloudMat) {
+        vis.cloudMat.uniforms.uTime.value = this.elapsedRealTime;
+        vis.cloudMat.uniforms.uSunPosition.value.copy(this.sunScenePos);
+      }
+      for (const mat of vis.fxShaderMats) {
+        if (mat.uniforms.uTime) mat.uniforms.uTime.value = this.elapsedRealTime;
+      }
+      for (const rMat of vis.ringParticleMats) {
+        rMat.uniforms.uSunPosition.value.copy(this.sunScenePos);
+        rMat.uniforms.uPlanetPosition.value.copy(vis.root.position);
+        rMat.uniforms.uPlanetRadius.value = vis.baseRadius;
       }
 
       // Sun shader uniforms & mass-dependent scale feedback
@@ -1045,11 +1524,22 @@ export class SolarSystemScene {
         vis.sunMat.uniforms.uMassScale.value = this.physics.solarMassMultiplier;
         const massVisualScale = Math.pow(this.physics.solarMassMultiplier, 0.22);
         vis.tiltGroup.scale.setScalar(vis.baseRadius * massVisualScale);
-        if (vis.coronaMesh) vis.coronaMesh.scale.setScalar(vis.baseRadius * 1.24 * massVisualScale);
+        if (vis.coronaMesh) vis.coronaMesh.scale.setScalar(vis.baseRadius * 1.25 * massVisualScale);
+        if (vis.solarWindMat) {
+          vis.solarWindMat.uniforms.uBaseRadius.value = vis.baseRadius * massVisualScale;
+        }
         if (vis.coronaMat) {
           vis.coronaMat.uniforms.uTime.value = this.elapsedRealTime;
           vis.coronaMat.uniforms.uMassScale.value = this.physics.solarMassMultiplier;
         }
+      }
+
+      // Mercury anti-solar sodium exosphere tail direction
+      if (vis.sodiumTailMat) {
+        this.tmpV1.copy(vis.root.position).sub(this.sunScenePos).normalize();
+        vis.sodiumTailMat.uniforms.uDirection.value.copy(this.tmpV1);
+        vis.sodiumTailMat.uniforms.uOriginRadius.value = vis.baseRadius;
+        vis.sodiumTailMat.uniforms.uLength.value = vis.baseRadius * 4.8;
       }
 
       // Earth shader, Atmosphere & Ring shadow uniforms
@@ -1065,11 +1555,10 @@ export class SolarSystemScene {
         vis.ringMat.uniforms.uPlanetRadius.value = vis.baseRadius;
       }
 
-      // Comet dual tails: Ion tail strictly anti-solar, Dust tail curved between anti-solar & -velocity
+      // Comet dual tails + streaming GPU ion & dust particle tails
       if (vis.cometTailGroup && vis.ionTailMesh && vis.dustTailMesh) {
         const distAU = Math.max(0.35, body.telemetry.distanceAU);
-        // Solar radiation intensity scales inversely with heliocentric distance
-        const activity = THREE.MathUtils.clamp(2.8 / Math.pow(distAU, 1.15), 0.12, 3.6);
+        const activity = THREE.MathUtils.clamp(2.8 / Math.pow(distAU, 1.15), 0.14, 3.6);
         const tailLen = (2.8 + activity * 6.8) * (mode === 'true_orbit' ? 1.8 : 1.0);
 
         // Anti-solar unit direction
@@ -1086,10 +1575,23 @@ export class SolarSystemScene {
         vis.ionTailMesh.scale.set(1 + activity * 0.45, 1 + activity * 0.45, tailLen);
 
         vis.dustTailMesh.lookAt(vis.root.position.clone().add(this.tmpV3));
-        vis.dustTailMesh.scale.set(1.2 + activity * 0.65, 1.2 + activity * 0.65, tailLen * 0.72);
+        vis.dustTailMesh.scale.set(1.2 + activity * 0.65, 1.2 + activity * 0.65, tailLen * 0.74);
+
+        if (vis.ionStreamMat) {
+          vis.ionStreamMat.uniforms.uDirection.value.copy(this.tmpV1);
+          vis.ionStreamMat.uniforms.uLength.value = tailLen * 1.12;
+          vis.ionStreamMat.uniforms.uOriginRadius.value = vis.baseRadius;
+          vis.ionStreamMat.uniforms.uActivity.value = activity;
+        }
+        if (vis.dustStreamMat) {
+          vis.dustStreamMat.uniforms.uDirection.value.copy(this.tmpV3);
+          vis.dustStreamMat.uniforms.uLength.value = tailLen * 0.85;
+          vis.dustStreamMat.uniforms.uOriginRadius.value = vis.baseRadius;
+          vis.dustStreamMat.uniforms.uActivity.value = activity;
+        }
 
         if (vis.glowSprite) {
-          vis.glowSprite.scale.setScalar(vis.baseRadius * (4.5 + activity * 4.2));
+          vis.glowSprite.scale.setScalar(vis.baseRadius * (4.6 + activity * 4.4));
         }
       }
 
@@ -1153,6 +1655,18 @@ export class SolarSystemScene {
 
       if (vis.atmosphereMat) {
         vis.atmosphereMat.uniforms.uSunPosition.value.copy(this.sunScenePos);
+      }
+      const fxOn = this.options.showEffects;
+      vis.fxGroup.visible = fxOn;
+      for (const child of vis.tiltGroup.children) {
+        if (child.userData.isFx) child.visible = fxOn;
+      }
+      if (vis.cloudMat) {
+        vis.cloudMat.uniforms.uTime.value = this.elapsedRealTime;
+        vis.cloudMat.uniforms.uSunPosition.value.copy(this.sunScenePos);
+      }
+      for (const mat of vis.fxShaderMats) {
+        if (mat.uniforms.uTime) mat.uniforms.uTime.value = this.elapsedRealTime;
       }
 
       if (vis.orbitLine) {
@@ -1263,7 +1777,7 @@ export class SolarSystemScene {
     this.gravityWellMat.uniforms.uSourceCount.value = count;
     const scaleFactor = this.options.scaleMode === 'true_orbit' ? 3.2 : 1.0;
     this.gravityWellMesh.scale.set(scaleFactor, 1, scaleFactor);
-    this.gravityWellMat.uniforms.uMaxRadius.value = 260 * scaleFactor;
+    this.gravityWellMat.uniforms.uMaxRadius.value = 240 * scaleFactor;
   }
 
   private updateKeplerSweepVisuals(): void {

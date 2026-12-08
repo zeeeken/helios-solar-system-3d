@@ -331,19 +331,22 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
 
   switch (id) {
     case 'mercury': {
-      const craters = generateCraters(101, 55, 0.04, 0.24);
+      const craters = generateCraters(101, 68, 0.035, 0.24);
       set = renderEquirectangular(
         512,
         256,
         (nx, ny, nz, _lat, _lon, rgb, extra) => {
           const base = fbm3(nx * 3.2, ny * 3.2, nz * 3.2, 5);
-          const fine = fbm3(nx * 14, ny * 14, nz * 14, 3);
+          const mineral = fbm3(nx * 2.2 + 4.1, ny * 2.2, nz * 2.2 - 3.3, 4);
+          const fine = fbm3(nx * 16, ny * 16, nz * 16, 3);
           const cr = sampleCraters(nx, ny, nz, craters);
-          const h = clamp(0.5 + base * 0.32 + fine * 0.12 + cr.height * 0.45, 0, 1);
-          const shade = 0.46 + h * 0.44 + cr.ejecta * 0.35;
-          rgb[0] = shade * 184;
-          rgb[1] = shade * 176;
-          rgb[2] = shade * 168;
+          const h = clamp(0.5 + base * 0.32 + fine * 0.14 + cr.height * 0.48, 0, 1);
+          const shade = 0.44 + h * 0.44 + cr.ejecta * 0.42;
+          // Subtle MESSENGER bluish-slate vs warm ochre silicate plains contrast
+          const coolShift = smoothstep(-0.2, 0.35, mineral);
+          rgb[0] = shade * lerp(192, 162, coolShift);
+          rgb[1] = shade * lerp(178, 166, coolShift);
+          rgb[2] = shade * lerp(164, 178, coolShift);
           extra[0] = h;
         },
         { bump: true }
@@ -355,15 +358,16 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
       set = renderEquirectangular(
         512,
         256,
-        (nx, ny, nz, lat, _lon, rgb, extra) => {
-          const warp = fbm3(nx * 2.5 + 3.1, ny * 2.5, nz * 2.5, 4);
-          // Characteristic equatorial chevron cloud streaks
-          const bands = Math.sin(lat * 11.0 + warp * 4.5) * 0.5 + 0.5;
-          const swirl = fbm3(nx * 4.2 + warp * 1.4, ny * 8.0, nz * 4.2 - warp * 1.4, 5);
-          const t = clamp(0.45 + bands * 0.25 + swirl * 0.35, 0, 1);
-          rgb[0] = lerp(186, 245, t);
-          rgb[1] = lerp(142, 214, t);
-          rgb[2] = lerp(84, 152, t);
+        (nx, ny, nz, lat, lon, rgb, extra) => {
+          const warp = fbm3(nx * 2.4 + 3.1, ny * 2.4, nz * 2.4, 4);
+          // Akatsuki-style Y-shaped equatorial super-rotation chevron waves
+          const chevron = Math.sin(lon * 2.0 + Math.abs(lat) * 4.5 + warp * 3.2) * 0.5 + 0.5;
+          const bands = Math.sin(lat * 12.0 + warp * 4.2) * 0.5 + 0.5;
+          const swirl = fbm3(nx * 4.6 + warp * 1.5, ny * 8.5, nz * 4.6 - warp * 1.5, 5);
+          const t = clamp(0.34 + bands * 0.24 + chevron * 0.20 + swirl * 0.34, 0, 1);
+          rgb[0] = lerp(176, 248, t);
+          rgb[1] = lerp(132, 218, t);
+          rgb[2] = lerp(74, 158, t);
           extra[0] = t;
         },
         { bump: true }
@@ -487,33 +491,38 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
     }
 
     case 'mars': {
-      const craters = generateCraters(404, 38, 0.04, 0.18);
+      const craters = generateCraters(404, 46, 0.038, 0.18);
       set = renderEquirectangular(
         512,
         256,
         (nx, ny, nz, lat, lon, rgb, extra) => {
           const absLat = Math.abs(lat) / (Math.PI * 0.5);
-          const f = fbm3(nx * 3.0 + 2.1, ny * 3.0, nz * 3.0, 5);
-          const darkRegion = smoothstep(-0.08, 0.34, fbm3(nx * 2.0 - 1.5, ny * 2.0, nz * 2.0 + 2.4, 4));
+          const f = fbm3(nx * 3.2 + 2.1, ny * 3.2, nz * 3.2, 5);
+          const dustBright = smoothstep(0.08, 0.52, fbm3(nx * 2.4 + 4.3, ny * 2.4, nz * 2.4, 4));
+          const darkRegion = smoothstep(-0.08, 0.32, fbm3(nx * 2.1 - 1.5, ny * 2.1, nz * 2.1 + 2.4, 4));
           const cr = sampleCraters(nx, ny, nz, craters);
 
           // Valles Marineris equatorial canyon scar
-          const canyonDist = Math.abs(lat + 0.14) * 9.0 + Math.max(0, Math.abs(lon - 0.4) - 0.55) * 3.5;
-          const canyon = smoothstep(0.42, 0.0, canyonDist);
+          const canyonDist = Math.abs(lat + 0.14) * 9.5 + Math.max(0, Math.abs(lon - 0.4) - 0.55) * 3.8;
+          const canyon = smoothstep(0.40, 0.0, canyonDist);
 
-          const polar = smoothstep(0.84, 0.93, absLat + f * 0.08);
-          let r = lerp(206, 132, darkRegion) + f * 26 - canyon * 52;
-          let g = lerp(112, 68, darkRegion) + f * 18 - canyon * 34;
-          let b = lerp(72, 46, darkRegion) + f * 12 - canyon * 22;
+          // Olympus Mons volcanic shield peak near lat=+18 deg, lon=-133 deg (-2.32 rad)
+          const olyDist = Math.hypot((lat - 0.32) / 0.16, (lon + 2.15) / 0.18);
+          const olympus = smoothstep(1.0, 0.08, olyDist);
 
-          r = lerp(r, 238, polar);
-          g = lerp(g, 236, polar);
-          b = lerp(b, 234, polar);
+          const polar = smoothstep(0.83, 0.92, absLat + f * 0.085);
+          let r = lerp(214, 118, darkRegion) + dustBright * 22 + f * 24 - canyon * 58 + olympus * 26;
+          let g = lerp(110, 62, darkRegion) + dustBright * 16 + f * 18 - canyon * 38 + olympus * 14;
+          let b = lerp(68, 44, darkRegion) + dustBright * 10 + f * 12 - canyon * 24 + olympus * 8;
+
+          r = lerp(r, 244, polar);
+          g = lerp(g, 240, polar);
+          b = lerp(b, 238, polar);
 
           rgb[0] = r;
           rgb[1] = g;
           rgb[2] = b;
-          extra[0] = clamp(0.5 + f * 0.25 + cr.height * 0.4 - canyon * 0.35, 0, 1);
+          extra[0] = clamp(0.48 + f * 0.24 + cr.height * 0.42 - canyon * 0.40 + olympus * 0.32, 0, 1);
         },
         { bump: true }
       );
@@ -522,49 +531,67 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
 
     case 'jupiter': {
       set = renderEquirectangular(1024, 512, (nx, ny, nz, lat, lon, rgb) => {
-        // Turbulent zonal wind shear
-        const turb = fbm3(nx * 4.5, ny * 11.0, nz * 4.5, 5);
-        const fine = fbm3(nx * 12.0 + turb * 1.2, ny * 22.0, nz * 12.0 - turb * 1.2, 4);
-        const latW = lat + turb * 0.11 + fine * 0.03;
+        const turb = fbm3(nx * 4.6, ny * 11.5, nz * 4.6, 5);
+        const fine = fbm3(nx * 13.0 + turb * 1.35, ny * 24.0, nz * 13.0 - turb * 1.35, 4);
+        const latW = lat + turb * 0.12 + fine * 0.032;
 
-        // Multi-harmonic alternating zones & belts
         const b1 = Math.sin(latW * 16.0);
-        const b2 = Math.cos(latW * 28.0 + 0.7) * 0.5;
-        const b3 = Math.sin(latW * 8.0 - 0.4) * 0.4;
-        const bandVal = clamp(0.5 + (b1 * 0.45 + b2 * 0.3 + b3 * 0.25), 0, 1);
+        const b2 = Math.cos(latW * 28.0 + 0.7) * 0.52;
+        const b3 = Math.sin(latW * 8.0 - 0.4) * 0.42;
+        const bandVal = clamp(0.5 + (b1 * 0.46 + b2 * 0.30 + b3 * 0.24), 0, 1);
 
-        // Cream zone -> warm ochre -> burnt terracotta belt
-        let r = lerp(164, 238, bandVal);
-        let g = lerp(114, 218, bandVal);
-        let b = lerp(78, 186, bandVal);
+        // Cream zones -> warm ochre -> deep terracotta belts
+        let r = lerp(152, 242, bandVal);
+        let g = lerp(98, 222, bandVal);
+        let b = lerp(66, 188, bandVal);
 
-        // Subtle slate-ochre polar darkening
-        const pole = smoothstep(0.62, 0.96, Math.abs(lat) / (Math.PI * 0.5));
-        r = lerp(r, 128, pole * 0.65);
-        g = lerp(g, 118, pole * 0.65);
-        b = lerp(b, 108, pole * 0.65);
+        // Subtle bluish-slate equatorial festoon plumes
+        const eqZone = Math.exp(-Math.pow((lat - 0.10) * 9.5, 2));
+        const festoon = smoothstep(0.18, 0.52, fine) * eqZone;
+        r = lerp(r, 134, festoon * 0.55);
+        g = lerp(g, 148, festoon * 0.42);
+        b = lerp(b, 166, festoon * 0.65);
 
-        // Great Red Spot anticyclone at lat = -22 deg (-0.384 rad), lon = 0.6 rad
+        // Juno-inspired bluish-slate swirling polar cyclone hood
+        const pole = smoothstep(0.66, 0.96, Math.abs(lat) / (Math.PI * 0.5));
+        r = lerp(r, 108, pole * 0.72);
+        g = lerp(g, 118, pole * 0.68);
+        b = lerp(b, 136, pole * 0.60);
+
+        // Great Red Spot anticyclone with concentric sculpted vortex rings
         const dLat = (lat + 0.38) / 0.125;
         let dLon = lon - 0.6;
         if (dLon > Math.PI) dLon -= Math.PI * 2;
         if (dLon < -Math.PI) dLon += Math.PI * 2;
         const dLonScaled = dLon / 0.24;
         const spotDist = Math.sqrt(dLat * dLat + dLonScaled * dLonScaled);
-        if (spotDist < 1.25) {
-          const swirlAngle = (1.25 - spotDist) * 3.8;
+        if (spotDist < 1.3) {
+          const swirlAngle = (1.3 - spotDist) * 4.4;
           const spotNoise = noise3D(
-            Math.cos(swirlAngle) * 2.5 + nx * 8,
-            ny * 8,
-            Math.sin(swirlAngle) * 2.5 + nz * 8
+            Math.cos(swirlAngle) * 2.8 + nx * 9,
+            ny * 9,
+            Math.sin(swirlAngle) * 2.8 + nz * 9
           );
-          const spotMask = smoothstep(1.15, 0.22, spotDist);
-          r = lerp(r, 208 + spotNoise * 18, spotMask * 0.88);
-          g = lerp(g, 92 + spotNoise * 16, spotMask * 0.88);
-          b = lerp(b, 58 + spotNoise * 10, spotMask * 0.88);
+          const ringBand = Math.sin(spotDist * 10.5) * 0.12;
+          const spotMask = smoothstep(1.18, 0.20, spotDist);
+          r = lerp(r, 214 + spotNoise * 20 + ringBand * 35, spotMask * 0.92);
+          g = lerp(g, 84 + spotNoise * 16 + ringBand * 22, spotMask * 0.92);
+          b = lerp(b, 50 + spotNoise * 10, spotMask * 0.92);
         }
 
-        rgb[0] = r + fine * 14;
+        // Secondary bright Oval BA anticyclone
+        const oLat = (lat + 0.56) / 0.055;
+        let oLon = lon + 1.1;
+        if (oLon > Math.PI) oLon -= Math.PI * 2;
+        const oDist = Math.hypot(oLat, oLon / 0.10);
+        if (oDist < 1.1) {
+          const om = smoothstep(1.0, 0.25, oDist);
+          r = lerp(r, 245, om * 0.75);
+          g = lerp(g, 232, om * 0.75);
+          b = lerp(b, 216, om * 0.75);
+        }
+
+        rgb[0] = r + fine * 15;
         rgb[1] = g + fine * 12;
         rgb[2] = b + fine * 9;
       });
@@ -572,25 +599,28 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
     }
 
     case 'saturn': {
-      set = renderEquirectangular(512, 256, (nx, ny, nz, lat, _lon, rgb) => {
+      set = renderEquirectangular(512, 256, (nx, ny, nz, lat, lon, rgb) => {
         const turb = fbm3(nx * 3.2, ny * 9.0, nz * 3.2, 4);
-        const latW = lat + turb * 0.045;
+        const latW = lat + turb * 0.042;
         const band =
           0.5 +
           Math.sin(latW * 18.0) * 0.24 +
-          Math.cos(latW * 31.0) * 0.12 +
-          Math.sin(latW * 7.0) * 0.18;
+          Math.cos(latW * 32.0) * 0.13 +
+          Math.sin(latW * 7.5) * 0.18;
         const t = clamp(band, 0, 1);
 
-        let r = lerp(196, 242, t);
-        let g = lerp(172, 224, t);
-        let b = lerp(122, 174, t);
+        let r = lerp(194, 245, t);
+        let g = lerp(168, 226, t);
+        let b = lerp(118, 174, t);
 
-        // Subtle cool hexagonal polar tint
-        const pole = smoothstep(0.72, 0.97, Math.abs(lat) / (Math.PI * 0.5));
-        r = lerp(r, 146, pole * 0.6);
-        g = lerp(g, 152, pole * 0.5);
-        b = lerp(b, 148, pole * 0.35);
+        // Authentic Cassini North Polar Hexagonal Jet Stream (lat > +68 deg)
+        const polarLat = Math.abs(lat) / (Math.PI * 0.5);
+        const hexMod = lat > 0 ? Math.cos(lon * 6.0) * 0.032 : 0;
+        const pole = smoothstep(0.74, 0.93, polarLat + hexMod);
+        const hexEdge = smoothstep(0.78, 0.84, polarLat + hexMod) * (1 - smoothstep(0.84, 0.90, polarLat + hexMod));
+        r = lerp(r, 126, pole * 0.65) - hexEdge * 22;
+        g = lerp(g, 148, pole * 0.55) - hexEdge * 10;
+        b = lerp(b, 152, pole * 0.42) + hexEdge * 12;
 
         rgb[0] = r;
         rgb[1] = g;
@@ -614,26 +644,30 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
 
     case 'neptune': {
       set = renderEquirectangular(512, 256, (nx, ny, nz, lat, lon, rgb) => {
-        const turb = fbm3(nx * 4.0, ny * 9.0, nz * 4.0, 4);
-        const band = Math.sin((lat + turb * 0.08) * 14.0) * 0.25 + 0.5;
-        const cirrus = smoothstep(0.32, 0.56, fbm3(nx * 7.5 + 3.2, ny * 18.0, nz * 7.5, 4));
+        const turb = fbm3(nx * 4.2, ny * 9.5, nz * 4.2, 4);
+        const band = Math.sin((lat + turb * 0.08) * 14.0) * 0.28 + 0.5;
+        const cirrus = smoothstep(0.28, 0.54, fbm3(nx * 7.8 + 3.2, ny * 20.0, nz * 7.8, 4));
 
-        let r = lerp(34, 72, band);
-        let g = lerp(74, 134, band);
-        let b = lerp(188, 244, band);
+        let r = lerp(28, 68, band);
+        let g = lerp(66, 134, band);
+        let b = lerp(182, 248, band);
 
-        // High-altitude white methane cirrus streaks
-        r = lerp(r, 190, cirrus * 0.55);
-        g = lerp(g, 218, cirrus * 0.55);
-        b = lerp(b, 255, cirrus * 0.55);
+        // High-altitude bright white methane cirrus streaks
+        r = lerp(r, 206, cirrus * 0.62);
+        g = lerp(g, 228, cirrus * 0.62);
+        b = lerp(b, 255, cirrus * 0.62);
 
-        // Great Dark Spot oval
+        // Great Dark Spot oval + companion bright "Scooter" methane cloud
         const dLat = (lat + 0.34) / 0.13;
         const dLon = (lon + 0.8) / 0.22;
-        const spot = smoothstep(1.0, 0.2, Math.sqrt(dLat * dLat + dLon * dLon));
-        r = lerp(r, 22, spot * 0.72);
-        g = lerp(g, 42, spot * 0.72);
-        b = lerp(b, 128, spot * 0.72);
+        const spot = smoothstep(1.0, 0.18, Math.sqrt(dLat * dLat + dLon * dLon));
+        const scooter = smoothstep(0.95, 0.2, Math.hypot((lat + 0.44) / 0.06, (lon + 0.68) / 0.12));
+        r = lerp(r, 18, spot * 0.78);
+        g = lerp(g, 38, spot * 0.78);
+        b = lerp(b, 126, spot * 0.78);
+        r = lerp(r, 232, scooter * 0.75);
+        g = lerp(g, 242, scooter * 0.75);
+        b = lerp(b, 255, scooter * 0.75);
 
         rgb[0] = r;
         rgb[1] = g;
@@ -701,14 +735,19 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
     case 'io': {
       set = renderEquirectangular(256, 128, (nx, ny, nz, _lat, _lon, rgb) => {
         const s = fbm3(nx * 4.5, ny * 4.5, nz * 4.5, 4);
-        const caldera = smoothstep(0.38, 0.56, Math.abs(noise3D(nx * 9.0, ny * 9.0, nz * 9.0)));
-        const t = clamp(0.5 + s * 0.7, 0, 1);
-        let r = lerp(212, 245, t);
-        let g = lerp(128, 224, t);
-        let b = lerp(42, 92, t);
-        r = lerp(r, 52, caldera * 0.8);
-        g = lerp(g, 38, caldera * 0.8);
-        b = lerp(b, 28, caldera * 0.8);
+        const frost = smoothstep(0.28, 0.55, fbm3(nx * 6.5 - 2.1, ny * 6.5, nz * 6.5 + 1.4, 3));
+        const caldera = smoothstep(0.40, 0.56, Math.abs(noise3D(nx * 9.0, ny * 9.0, nz * 9.0)));
+        const t = clamp(0.5 + s * 0.72, 0, 1);
+        let r = lerp(218, 248, t);
+        let g = lerp(124, 228, t);
+        let b = lerp(34, 88, t);
+        // White SO2 frost patches & dark volcanic calderas
+        r = lerp(r, 242, frost * 0.45);
+        g = lerp(g, 238, frost * 0.45);
+        b = lerp(b, 212, frost * 0.45);
+        r = lerp(r, 48, caldera * 0.85);
+        g = lerp(g, 32, caldera * 0.85);
+        b = lerp(b, 24, caldera * 0.85);
         rgb[0] = r;
         rgb[1] = g;
         rgb[2] = b;
@@ -719,11 +758,11 @@ export function getPlanetTextures(id: string): PlanetTextureSet {
     case 'europa': {
       set = renderEquirectangular(256, 128, (nx, ny, nz, _lat, _lon, rgb, extra) => {
         const base = fbm3(nx * 3.0, ny * 3.0, nz * 3.0, 4);
-        const cracks = smoothstep(0.82, 0.97, ridged3(nx * 6.5, ny * 6.5, nz * 6.5, 3));
-        rgb[0] = lerp(222 + base * 18, 152, cracks * 0.75);
-        rgb[1] = lerp(214 + base * 16, 108, cracks * 0.75);
-        rgb[2] = lerp(198 + base * 14, 82, cracks * 0.75);
-        extra[0] = clamp(0.6 - cracks * 0.3, 0, 1);
+        const cracks = smoothstep(0.78, 0.96, ridged3(nx * 7.2, ny * 7.2, nz * 7.2, 4));
+        rgb[0] = lerp(228 + base * 16, 142, cracks * 0.82);
+        rgb[1] = lerp(222 + base * 15, 92, cracks * 0.82);
+        rgb[2] = lerp(210 + base * 14, 68, cracks * 0.82);
+        extra[0] = clamp(0.62 - cracks * 0.36, 0, 1);
       }, { bump: true });
       break;
     }
@@ -867,7 +906,8 @@ export function createPlanetaryRingTexture(planetId: 'saturn' | 'uranus'): THREE
 export function createRadialGlowTexture(
   innerColor = 'rgba(255, 246, 214, 1)',
   midColor = 'rgba(255, 178, 72, 0.42)',
-  outerColor = 'rgba(255, 110, 20, 0)'
+  outerColor = 'rgba(255, 110, 20, 0)',
+  farMidColor?: string
 ): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -879,7 +919,9 @@ export function createRadialGlowTexture(
   grad.addColorStop(0.0, innerColor);
   grad.addColorStop(0.18, innerColor);
   grad.addColorStop(0.42, midColor);
-  grad.addColorStop(0.76, 'rgba(255, 130, 40, 0.08)');
+  if (farMidColor) {
+    grad.addColorStop(0.74, farMidColor);
+  }
   grad.addColorStop(1.0, outerColor);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
