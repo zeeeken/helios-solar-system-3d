@@ -78,4 +78,13 @@ function bootstrap(): void {
   requestAnimationFrame(animate);
 }
 
-bootstrap();
+try {
+  bootstrap();
+} catch (err) {
+  console.error('HELIOS initialization failed:', err);
+  const statusEl = document.getElementById('loader-status');
+  if (statusEl) {
+    const msg = err instanceof Error ? err.message : String(err);
+    statusEl.innerHTML = `WebGL 初始化失败：${msg} · <a href="?v=${Date.now()}" style="color:#f5b963;text-decoration:underline;">点击重试</a>`;
+  }
+}

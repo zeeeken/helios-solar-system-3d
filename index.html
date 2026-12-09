@@ -3,6 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
     <title>HELIOS · 3D 太阳系真实物理模拟系统</title>
     <meta
       name="description"
@@ -23,9 +26,22 @@
       <div id="loader" class="loader">
         <div class="loader__ring"></div>
         <div class="loader__brand">HELIOS</div>
-        <div class="loader__sub">正在求解开普勒方程与程序化行星地形…</div>
+        <div class="loader__sub" id="loader-status">正在求解开普勒方程与程序化行星地形…</div>
       </div>
     </div>
+    <script>
+      window.setTimeout(function () {
+        if (!window.__HELIOS__) {
+          var el = document.getElementById('loader-status');
+          if (el) {
+            el.innerHTML =
+              '资源加载超时或浏览器缓存过期 · <a href="?v=' +
+              Date.now() +
+              '" style="color:#f5b963;text-decoration:underline;">点击清除缓存重试</a>';
+          }
+        }
+      }, 8000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
