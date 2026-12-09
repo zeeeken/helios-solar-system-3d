@@ -773,6 +773,7 @@ export class SolarSystemScene {
       });
       cloudsMesh = new THREE.Mesh(this.unitSphereGeo, cloudMat);
       cloudsMesh.scale.setScalar(1.018);
+      cloudsMesh.userData.isFx = true;
       tiltGroup.add(cloudsMesh);
 
       // Shimmering North & South Polar Aurora Borealis / Australis Curtains
@@ -950,7 +951,8 @@ export class SolarSystemScene {
             void main() {
               float r = length(vPos.xy);
               float t = clamp((r - 2.43) / 0.85, 0.0, 1.0);
-              float band = sin(t * 3.14159265);
+              // sin(pi) can round below zero at the outer edge and poison the bloom buffer.
+              float band = max(0.0, sin(t * 3.14159265));
               float alpha = pow(band, 1.8) * 0.14;
               gl_FragColor = vec4(vec3(0.68, 0.86, 1.0) * alpha * 1.2, alpha);
             }
@@ -1017,7 +1019,7 @@ export class SolarSystemScene {
             void main() {
               // Soft volumetric Fresnel feathering removes sharp geometric cone silhouettes
               float edgeSoft = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 2.25);
-              float along = pow(clamp(vUv.y, 0.0, 1.0), 1.95) * smoothstep(1.0, 0.90, vUv.y);
+              float along = pow(clamp(vUv.y, 0.0, 1.0), 1.95) * (1.0 - smoothstep(0.90, 1.0, vUv.y));
               float alpha = along * edgeSoft * uOpacity;
               gl_FragColor = vec4(uColor * (1.25 * alpha), alpha);
             }

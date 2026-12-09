@@ -107,13 +107,14 @@ export function createSunMaterial(): THREE.ShaderMaterial {
 
         // Active mid-latitude sunspot groups with bright surrounding magnetic faculae
         float spotField = snoise(vObjPos * 5.4 + vec3(t * 0.06, 0.0, -t * 0.06));
-        float latBand = exp(-pow((abs(vObjPos.y) - 0.24) * 4.3, 2.0));
+        float latitudeOffset = (abs(vObjPos.y) - 0.24) * 4.3;
+        float latBand = exp(-latitudeOffset * latitudeOffset);
         float spotVal = spotField * latBand;
         float sunspot = smoothstep(0.56, 0.78, spotVal);
         float plage = smoothstep(0.36, 0.56, spotVal) * (1.0 - sunspot);
 
         float heat = clamp(
-          0.52 + gran * 0.42 + fineCells * 0.14 + pow(filaments, 3.0) * 0.18 + plage * 0.28 - sunspot * 0.72,
+          0.52 + gran * 0.42 + fineCells * 0.14 + filaments * filaments * filaments * 0.18 + plage * 0.28 - sunspot * 0.72,
           0.0,
           1.0
         );
@@ -221,7 +222,7 @@ export function createSolarProminenceMaterial(): THREE.ShaderMaterial {
 
       void main() {
         // Taper smoothly into photosphere footpoints at both ends of tube (vUv.x = 0 and 1)
-        float along = sin(vUv.x * 3.14159265);
+        float along = max(0.0, sin(vUv.x * 3.14159265));
         float pulse = 0.55 + 0.45 * sin(vUv.x * 14.0 - uTime * 2.2 + uPhase);
         float ribbon = 0.65 + 0.35 * sin(vUv.y * 12.566 + uTime * 1.4 + vUv.x * 8.0);
         float core = pow(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.6);
@@ -378,17 +379,18 @@ export function createEarthMaterial(
         float spec = pow(max(dot(N, H), 0.0), 48.0) * oceanMask * 0.72 * smoothstep(0.0, 0.16, ndlSmooth);
 
         // Warm atmospheric Rayleigh sunset tint along the terminator
-        float terminator = exp(-pow((ndlSmooth + 0.015) * 7.8, 2.0));
+        float terminatorOffset = (ndlSmooth + 0.015) * 7.8;
+        float terminator = exp(-terminatorOffset * terminatorOffset);
         vec3 twilight = vec3(0.92, 0.36, 0.15) * terminator * 0.32;
 
         vec3 litDay = dayCol * (diffuse * 1.2 + 0.032) + vec3(1.0, 0.96, 0.88) * spec + twilight;
 
         // Night hemisphere golden city lights
-        float nightMask = smoothstep(0.06, -0.22, ndlSmooth);
+        float nightMask = 1.0 - smoothstep(-0.22, 0.06, ndlSmooth);
         vec3 litNight = dayCol * 0.025 + nightCol * nightMask * 1.65;
 
         // Subtle blue Rayleigh limb lift on sunlit edge
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+        float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.2);
         vec3 limb = vec3(0.32, 0.65, 1.0) * fresnel * smoothstep(-0.18, 0.35, ndlSmooth) * 0.48;
 
         vec3 finalCol = mix(litNight, litDay, dayMask) + limb;
@@ -489,8 +491,9 @@ export function createCloudLayerMaterial(options: {
 
         float ndl = dot(N, L);
         float dayLit = smoothstep(-0.20, 0.28, ndl);
-        float sunsetBand = exp(-pow((ndl + 0.02) * 6.5, 2.0));
-        float limbMist = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+        float sunsetOffset = (ndl + 0.02) * 6.5;
+        float sunsetBand = exp(-sunsetOffset * sunsetOffset);
+        float limbMist = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.2);
 
         vec3 dayCol = mix(uColor, uSunsetColor, sunsetBand * 0.62);
         vec3 nightCol = uColor * 0.055;
@@ -610,7 +613,8 @@ export function createAtmosphereMaterial(
         float ndl = dot(N, L);
         float rim = pow(clamp(0.74 - dot(N, V), 0.0, 1.0), 3.1);
         float sunLight = smoothstep(-0.34, 0.45, ndl);
-        float twilight = exp(-pow((ndl + 0.04) * 5.2, 2.0));
+        float twilightOffset = (ndl + 0.04) * 5.2;
+        float twilight = exp(-twilightOffset * twilightOffset);
 
         vec3 tint = mix(uColor, uSunsetColor, twilight * 0.52);
         float alpha = rim * (0.14 + 0.86 * sunLight) * uIntensity;
