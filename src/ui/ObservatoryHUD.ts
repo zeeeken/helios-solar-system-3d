@@ -211,7 +211,7 @@ export class ObservatoryHUD {
                 <label class="toggle-row">
                   <span class="toggle-row__text">
                     <span class="toggle-row__title">3D 时空引力势阱</span>
-                    <span class="toggle-row__sub">极坐标测地曲线与等势面弯曲</span>
+                    <span class="toggle-row__sub">史瓦西漏斗 · 光子球 · 引力红移</span>
                   </span>
                   <input type="checkbox" id="chk-well" />
                   <span class="switch"></span>

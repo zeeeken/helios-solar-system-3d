@@ -259,7 +259,10 @@ export class SolarSystemScene {
     this.gravityWellMat = createGravityWellMaterial();
     const wellGeo = createGravityWellGeometry(240, 176, 224);
     this.gravityWellMesh = new THREE.Mesh(wellGeo, this.gravityWellMat);
-    this.gravityWellMesh.position.y = -3.0;
+    // Vertices are placed procedurally in the shader around the live Sun position
+    this.gravityWellMesh.frustumCulled = false;
+    // Draw before other transparent layers so additive glows (corona, trails) sit on top of the dark void
+    this.gravityWellMesh.renderOrder = -1;
     this.gravityWellMesh.visible = this.options.showGravityWell;
     this.scene.add(this.gravityWellMesh);
 
@@ -1776,8 +1779,12 @@ export class SolarSystemScene {
     }
     this.gravityWellMat.uniforms.uSourceCount.value = count;
     const scaleFactor = this.options.scaleMode === 'true_orbit' ? 3.2 : 1.0;
-    this.gravityWellMesh.scale.set(scaleFactor, 1, scaleFactor);
-    this.gravityWellMat.uniforms.uMaxRadius.value = 240 * scaleFactor;
+    const m = this.physics.solarMassMultiplier;
+    const u = this.gravityWellMat.uniforms;
+    u.uMaxRadius.value = 240 * scaleFactor;
+    // Schwarzschild radius scales linearly with mass (r_s = 2GM/c^2), visually normalised
+    u.uHorizon.value = THREE.MathUtils.clamp(3.0 * m, 1.2, 7.5);
+    u.uDepth.value = THREE.MathUtils.clamp(34 + 8 * (m - 1), 22, 48);
   }
 
   private updateKeplerSweepVisuals(): void {

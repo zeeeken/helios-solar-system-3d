@@ -982,11 +982,14 @@ export function createGravityWellGeometry(
 }
 
 /**
- * Redesigned Relativistic Spacetime Curvature / Gravitational Potential Well Shader:
- * - C-infinity smooth hyperbolic-tangent potential funnel (zero flat-bottom clipping!)
- * - Crisp anti-aliased polar geodesic curves + logarithmic concentric rings + organic
- *   equipotential contour loops wrapping around both the Sun and every massive planet!
- * - Subtle curvature-driven sapphire -> cyan -> molten solar gold luminous gradient.
+ * Black-Hole-Inspired Schwarzschild Gravity Well (Flamm embedding funnel):
+ * - Exact Schwarzschild-style depth profile d(r) = D * (1 - sqrt(1 - r_s / r)):
+ *   Newtonian 1/r tail far away, vertical throat wall at the "event horizon" r_s.
+ * - Dark, restrained palette using normal (non-additive) blending: the throat fades
+ *   into an opaque black void that swallows the starfield behind it.
+ * - Grid lines dim and redden toward the horizon by the gravitational redshift
+ *   factor sqrt(1 - r_s / r), like light climbing out of a deep potential.
+ * - Faint photon-sphere ring at r = 1.5 r_s plus slow frame-dragging inflow spirals.
  */
 export const MAX_GRAVITY_SOURCES = 12;
 
@@ -1000,130 +1003,149 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
       uSourcesWeight: { value: initialMass },
       uSourceCount: { value: 0 },
       uMaxRadius: { value: 240.0 },
+      uHorizon: { value: 3.0 },
+      uDepth: { value: 36.0 },
+      uBaseY: { value: -3.0 },
       uTime: { value: 0 },
     },
     transparent: true,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform vec3 uSourcesPos[${MAX_GRAVITY_SOURCES}];
       uniform float uSourcesWeight[${MAX_GRAVITY_SOURCES}];
       uniform int uSourceCount;
       uniform float uMaxRadius;
+      uniform float uHorizon;
+      uniform float uDepth;
+      uniform float uBaseY;
 
-      varying float vDepth;
-      varying float vSlope;
-      varying float vPlanetWell;
-      varying vec2 vWorldXZ;
+      varying vec3 vWorldPos;
+      varying float vR;
+      varying float vU;
+      varying float vRedshift;
+      varying float vPlanetDepth;
       varying float vRadialNorm;
+      varying float vAngle;
 
       void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        float phiSun = 0.0;
-        float phiPlanets = 0.0;
-        vec2 grad = vec2(0.0);
+        // Mesh is a parametric annulus: uv.x = radial parameter, uv.y = azimuth fraction.
+        float u = uv.x;
+        float ang = uv.y * 6.2831853;
+        // Gently taper inner throat inward as u -> 0 so it flows gracefully rather than ending as a cut pipe
+        float throatTaper = mix(0.68, 1.0, smoothstep(0.0, 0.22, u));
+        float r = uHorizon * throatTaper + (uMaxRadius - uHorizon) * pow(u, 2.05);
+        vec3 c = uSourcesPos[0];
+        vec3 wp = vec3(c.x + cos(ang) * r, 0.0, c.z + sin(ang) * r);
 
-        for (int i = 0; i < ${MAX_GRAVITY_SOURCES}; i++) {
+        // Smooth regularized Schwarzschild redshift & Flamm-style relativistic funnel curvature
+        float rEff = max(r, uHorizon * 1.005);
+        float z = sqrt(max(0.0, 1.0 - uHorizon / (rEff + 0.14 * uHorizon)));
+        float dSun = uDepth * pow(1.0 - z, 1.22) * (1.0 + 0.32 * (1.0 - smoothstep(0.0, 0.18, u)));
+
+        // Shallow Newtonian dimples beneath every massive planet
+        float phiP = 0.0;
+        for (int i = 1; i < ${MAX_GRAVITY_SOURCES}; i++) {
           if (i >= uSourceCount) break;
-          vec2 d = worldPos.xz - uSourcesPos[i].xz;
-          float r2 = dot(d, d);
-          float soft = (i == 0) ? 7.8 : 2.35;
-          float denom = sqrt(r2 + soft * soft);
-          float contrib = uSourcesWeight[i] / denom;
-
-          if (i == 0) {
-            phiSun += contrib;
-          } else {
-            // Sharper local dimple under each planet so planetary wells read clearly!
-            phiPlanets += contrib * 1.18;
-          }
-          grad += d * (uSourcesWeight[i] / (denom * denom * denom));
+          vec2 d = wp.xz - uSourcesPos[i].xz;
+          phiP += uSourcesWeight[i] / sqrt(dot(d, d) + 4.8);
         }
+        float dP = 6.0 * tanh(phiP * 7.0 / 6.0);
 
-        // Smooth C-infinity hyperbolic tangent throat (Flamm's paraboloid aesthetic, zero flat bottom)
-        float rawSunDepth = phiSun * 19.5;
-        float sunDepression = 38.0 * tanh(rawSunDepth / 38.0);
-        float planetDepression = 11.5 * tanh((phiPlanets * 12.0) / 11.5);
-        float totalDepression = sunDepression + planetDepression;
+        wp.y = c.y + uBaseY - dSun - dP;
 
-        worldPos.y -= totalDepression;
+        vWorldPos = wp;
+        vR = r;
+        vU = u;
+        vRedshift = z;
+        vPlanetDepth = dP;
+        vRadialNorm = r / max(1.0, uMaxRadius);
+        vAngle = ang;
 
-        vDepth = totalDepression;
-        vPlanetWell = planetDepression;
-        vSlope = clamp(length(grad) * 28.0, 0.0, 1.0);
-        vWorldXZ = worldPos.xz;
-        vRadialNorm = length(worldPos.xz) / max(1.0, uMaxRadius);
-
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
-      uniform float uMaxRadius;
+      uniform float uHorizon;
 
-      varying float vDepth;
-      varying float vSlope;
-      varying float vPlanetWell;
-      varying vec2 vWorldXZ;
+      varying vec3 vWorldPos;
+      varying float vR;
+      varying float vU;
+      varying float vRedshift;
+      varying float vPlanetDepth;
       varying float vRadialNorm;
+      varying float vAngle;
 
-      float antiAliasedLine(float coord, float thickness) {
-        float w = max(fwidth(coord), 0.0005);
-        float dist = abs(fract(coord - 0.5) - 0.5) / w;
-        return 1.0 - smoothstep(thickness * 0.5, thickness * 0.5 + 1.2, dist);
+      // Anti-aliased line that fades out cleanly before becoming sub-pixel (eliminates moire & ring clustering)
+      float aaLine(float coord, float width) {
+        float w = max(fwidth(coord), 1e-4);
+        float d = abs(fract(coord - 0.5) - 0.5) / w;
+        float line = 1.0 - smoothstep(width * 0.5, width * 0.5 + 1.0, d);
+        return line * (1.0 - smoothstep(0.14, 0.36, w));
       }
 
       void main() {
-        float r = length(vWorldXZ);
-        if (vRadialNorm > 1.0) discard;
+        float r = vR;
+        float z = vRedshift;
+        float edgeFade = 1.0 - smoothstep(0.55, 1.0, vRadialNorm);
+        // Hard-zero alpha buffer before u=0.04 so the inner mesh termination edge can never show a cutoff rim
+        float bottomFade = smoothstep(0.045, 0.16, vU);
+        float innerGlowFade = smoothstep(0.08, 0.20, vU);
 
-        // 1. Smooth logarithmic radial concentric curves (balanced density from inner well to outer rim)
-        float logR = log(1.0 + r * 0.145) * 6.8;
-        float ringMajor = antiAliasedLine(logR, 1.15);
-        float ringMinor = antiAliasedLine(logR * 2.0, 0.75) * 0.36;
+        vec3 N = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndv = abs(dot(N, V));
 
-        // 2. Smooth polar geodesic spokes curving down into the solar funnel (36 spokes)
-        float angle = atan(vWorldXZ.y, vWorldXZ.x);
-        float spokeCoord = (angle / 6.2831853 + 0.5) * 36.0;
-        // Gently fade spoke density near r->0 pole so lines never clump into a bright knot
-        float poleFade = smoothstep(2.6, 11.0, r);
-        float spokes = antiAliasedLine(spokeCoord, 1.05) * poleFade;
+        // --- Spacetime grid: log-spaced rings + radial geodesics ---
+        float lr = log(max(r / uHorizon, 0.25));
+        float ringClearance = smoothstep(uHorizon * 1.18, uHorizon * 1.65, r);
+        float rings = aaLine(lr * 3.8, 1.0) * ringClearance;
+        float spokes = aaLine(vAngle / 6.2831853 * 48.0, 0.9) * smoothstep(0.06, 0.24, vU);
+        float grid = max(rings, spokes * 0.72);
 
-        // 3. Flowing gravitational equipotential contour curves (wrap organically around Sun & planets!)
-        float contourCoord = vDepth * 0.42;
-        float contours = antiAliasedLine(contourCoord, 1.25);
+        // Gravitational redshift: lines cool silver far away -> dim ember red near the horizon
+        vec3 coolLine = vec3(0.44, 0.53, 0.66);
+        vec3 emberLine = vec3(0.46, 0.13, 0.06);
+        vec3 lineCol = mix(emberLine, coolLine, smoothstep(0.28, 0.92, z));
+        float lineA = grid * (0.03 + 0.17 * pow(z, 0.85)) * edgeFade;
 
-        // 4. Subtle outward/inward relativistic phase ripple along curvature potential
-        float pulse = 0.84 + 0.16 * sin(vDepth * 1.15 + uTime * 1.35);
+        // Faint equipotential contours around planetary dimples
+        float pc = aaLine(vPlanetDepth * 1.5, 1.0) * smoothstep(0.2, 1.4, vPlanetDepth);
+        lineCol = mix(lineCol, vec3(0.40, 0.58, 0.72), pc * 0.55);
+        lineA = max(lineA, pc * 0.16 * edgeFade);
 
-        // Combine curve layers harmoniously
-        float baseWeb = max(ringMajor, max(ringMinor, spokes * 0.85));
-        float wellFactor = clamp(vDepth / 26.0, 0.0, 1.0);
-        float planetGlow = clamp(vPlanetWell / 4.2, 0.0, 1.0);
+        // --- Event-horizon void: deep dark throat swallowing starlight, dissolving smoothly at bottom ---
+        float voidA = (1.0 - smoothstep(0.08, 0.64, z)) * smoothstep(0.02, 0.20, vU);
+        float fillA = 0.05 * edgeFade + voidA * 0.93;
+        vec3 fillCol = vec3(0.004, 0.005, 0.009);
 
-        // Refined Observatory color ramp: deep indigo -> luminous cyan -> solar gold -> molten amber
-        vec3 colOuter = vec3(0.14, 0.34, 0.64);
-        vec3 colMid   = vec3(0.24, 0.72, 0.98);
-        vec3 colWarm  = vec3(0.98, 0.72, 0.34);
-        vec3 colCore  = vec3(1.00, 0.46, 0.18);
+        float a = fillA + lineA * (1.0 - fillA);
+        vec3 col = (fillCol * fillA + lineCol * lineA * (1.0 - fillA)) / max(a, 1e-4);
 
-        vec3 col = mix(colOuter, colMid, smoothstep(0.03, 0.36, wellFactor + vSlope * 0.25));
-        col = mix(col, colWarm, smoothstep(0.28, 0.72, wellFactor));
-        col = mix(col, colCore, smoothstep(0.72, 1.0, wellFactor));
+        // Subtle grazing sheen on the funnel wall to read its 3D curvature (very low intensity)
+        float sheen = pow(1.0 - ndv, 3.0) * 0.065 * edgeFade * smoothstep(0.18, 0.78, z);
+        col += vec3(0.26, 0.34, 0.50) * sheen;
+        a = max(a, sheen * 0.55);
 
-        // Highlight localized planetary gravity dimples in crisp cyan-gold
-        col = mix(col, vec3(0.45, 0.88, 1.0), planetGlow * 0.55);
+        // --- Photon sphere ring at r = 1.65 r_s (sits cleanly on the mid-shoulder, well above the bottom fade) ---
+        float pr = exp(-pow((r - uHorizon * 1.65) / (uHorizon * 0.11), 2.0)) * innerGlowFade;
+        float shimmer = 0.80 + 0.20 * sin(vAngle * 5.0 - uTime * 1.6);
+        col += vec3(0.95, 0.56, 0.26) * pr * 0.38 * shimmer;
+        a = max(a, pr * 0.48);
 
-        float edgeFade = 1.0 - smoothstep(0.66, 1.0, vRadialNorm);
-        float surfaceSheen = (0.035 + 0.11 * wellFactor + 0.14 * planetGlow) * edgeFade;
-        float lineAlpha = (baseWeb * 0.44 + contours * (0.34 + 0.32 * wellFactor + 0.35 * planetGlow)) * edgeFade;
+        // --- Frame-dragging inflow spirals sinking toward the horizon ---
+        float spiralCoord = vAngle / 6.2831853 * 3.0 + lr * 1.15 + uTime * 0.12;
+        float streak = aaLine(spiralCoord, 1.5) * smoothstep(0.96, 0.58, z) * smoothstep(0.12, 0.28, vU);
+        col += vec3(0.62, 0.34, 0.16) * streak * 0.18;
+        a = max(a, streak * 0.13);
 
-        float alpha = clamp(lineAlpha * pulse + surfaceSheen, 0.0, 0.92);
-        if (alpha < 0.01) discard;
-
-        vec3 finalRgb = col * (1.0 + wellFactor * 0.5 + contours * 0.35);
-        gl_FragColor = vec4(finalRgb, alpha);
+        // Dissolve color & alpha cleanly into space well before mesh boundary
+        col *= bottomFade;
+        a = clamp(a * bottomFade * bottomFade, 0.0, 0.96);
+        if (a < 0.005) discard;
+        gl_FragColor = vec4(col, a);
       }
     `,
   });
