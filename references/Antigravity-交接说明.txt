@@ -1,0 +1,51 @@
+HELIOS 太阳系模拟器修改任务
+
+请在现有 HELIOS 仓库内完成以下五项修改。压缩包是任务附件，需要配合项目源码使用。下文 src/ 和 references/ 路径均相对于仓库根目录。项目使用 TypeScript、Three.js 和 Vite，发布在 GitHub Pages 的项目子路径下。
+
+一、把默认背景改成有真实方位的银河与亮星
+
+入口：src/rendering/SolarSystemScene.ts 的 buildStarfield、buildDeepCosmos 和银河球初始化；src/rendering/shaders.ts 的 createMilkyWayMaterial。
+当前效果：16,500 个随机星点中，内层距离约 1,750 个场景单位，相机可以拉远到 4,200。相机平移时星座形状会变，拉远还能穿过部分星点。场景另有程序化银河、星系、黑洞和星云面片。
+
+素材及用法
+• references/starmap_2020_4k_print.jpg 是包含亮星的全天图，适合先看构图、检查星位。references/milkyway_2020_4k_print.jpg 是去除 Hipparcos 和 Tycho 亮星的银河图，适合与独立星点合成。两张都是 1024 × 512 预览，文件名中的 4k 指原始版本。
+• 正式底图建议从 NASA 下载天球坐标版 4096 × 2048 EXR，离线生成适合浏览器加载的纹理，随项目提供。测试 GitHub Pages 子路径下刷新页面也能加载素材。
+  NASA 素材说明与署名：https://svs.gsfc.nasa.gov/4851/
+  去亮星底图：https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_4k.exr
+  含亮星对照图：https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/starmap_2020_4k.exr
+• references/hipparcos-vmag6.tsv 是 ESA Hipparcos 星表经 VizieR 导出的 5,044 条 Vmag ≤ 6 记录。读取 HIP、_RA.icrs、_DE.icrs、Vmag、B-V。赤经和赤纬单位均为度，位置历元为 J2000。跳过注释、单位、分隔行，检查坐标是否有效，缺少色指数时使用中性色。可以在构建前转换为紧凑数据，复用 THREE.Points。
+  星表与字段：https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=I%2F239%2Fhip_main
+• 可选摄影参考：ESO/S. Brunier 的银河全景，用于对照银心亮度和暗尘带，不需要作为运行时依赖。https://www.eso.org/public/images/eso0932a/
+
+实现要求：用去亮星银河底图叠加星表亮星。让小星等对应更亮的星点，色指数控制冷暖。默认真实星空关闭旧随机星层和虚构深空面片。天空只响应相机旋转，保留行星、卫星和小行星带自身的空间视差。控制背景曝光，让行星边缘、轨道和标签在银心方向也清晰可读。将使用的图像、星表来源和署名记录在项目内。
+坐标要求：NASA 图中心是赤经 0 时，赤经向左增加。先统一赤道坐标与 J2000 黄道坐标，再沿用 src/physics/ephemeris.ts 的场景轴映射 (xEcl, zEcl, -yEcl)。银河纹理与点星共用同一方位基准。
+验收：用完整星图核对天狼星、织女星等亮星位置后切回去亮星底图。固定相机朝向，从太阳附近平移到外行星，再拉到最大距离；星座应保持原有形状、没有星点穿过镜头。旋转相机时星空应随天球方位正常进出视野。用同一视角提供修改前后截图。
+
+二、修正“哈雷 2061”跳转（高优先级）
+
+入口：src/physics/constants.ts 的 HALLEY_2061_JD、src/physics/ephemeris.ts 的 halley 根数、src/ui/ObservatoryHUD.ts 的哈雷按钮。
+复现：常量 2474046.5 实际是 2061-08-10，与注释日期不同。按钮减去 35 天后落在 07-06；项目当前根数的二体外推近日点约在 06-01，跳转时彗星已经远离太阳。
+要求：让日期和初始状态采用一致的星历依据。优先用覆盖目标时段、有来源的状态；若沿用近似模型，以该模型的近日点计算入口，并标明近似。单改日期注释无法修复演示。
+验收：从按钮跳转并正向播放，记录起始日、最小日心距离及其日期。确认跳转时彗星正在接近太阳，约 35 个模拟日后经过近日点，随后远离。
+
+三、限制开普勒扫掠扇区的采样量（高优先级）
+
+入口：src/physics/integrator.ts 的 setSweepBody、updateKeplerSweep；src/rendering/SolarSystemScene.ts 的 updateKeplerSweepVisuals。
+复现：聚焦水星、启用扫掠、选择实时档。用 60 次/秒推进一分钟，当前扇区已有 3,601 个点，扇区要数个模拟日才会结算。
+要求：分离面积积分和可视化采样，每个扇区的绘图点数设固定上限，保留边界和面积读数。首点和后续点统一使用相对太阳的坐标。
+验收：用固定时间步模拟实时档，确认长时间运行后点数受限；再用高速档完成多个扇区，检查扇区连续、面积有限且相同模拟时段在不同帧率下结果相近。
+
+四、让质心标记跟随当前物理状态
+
+入口：src/rendering/SolarSystemScene.ts 中 barycenterGroup.position 的更新；src/physics/integrator.ts 的 computeDiagnostics。
+复现：J2000 初始化后，在 +X 方向 10 AU 注入 100 个地球质量的天体，诊断质心 X 约为 0.002996 AU，场景标记却仍固定在原点。可通过物理接口固定发射角复现。
+要求与验收：以当前质量分布计算的 barycenterAU 驱动标记，沿用天体相同的显示比例映射。发射、清除实验天体及调整太阳质量后，分别比较标记位置与映射后的诊断坐标；切换比例尺后仍应相符。
+
+五、修正低帧率时的 FPS 和模拟时间
+
+入口：src/main.ts 的 animate。
+复现：主循环把帧间隔截到 0.05 秒后同时用于计算 FPS 和物理推进。实际 10 FPS 时读数趋近 20，实时档在前台每秒只推进约半秒。
+要求：用真实前台帧间隔统计 FPS，按前台实际经过时间和所选倍率推进物理，并限制积分子步大小。单独处理标签页隐藏后恢复时的长间隔。
+验收：以前台 10 FPS 连续运行 10 秒，稳定后 HUD 接近 10 FPS，实时档推进约 10 秒；检查暂停时模拟时间静止，倒放按相同倍率回退，后台恢复时没有意外大跳。
+
+交付时请列出改动文件、实际使用的素材、每项验收的实测结果，以及尚未验证的部分。运行 npm run build，再用浏览器核对星空和交互。原版本生产构建已通过；上面的背景判断来自本地源码，尚无线上画面对照。

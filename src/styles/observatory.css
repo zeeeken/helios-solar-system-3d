@@ -110,6 +110,14 @@ body,
   color: #b5f0ff;
 }
 
+.body-label--ssb {
+  border-color: rgba(88, 225, 255, 0.55);
+  background: rgba(5, 16, 28, 0.72);
+  color: #9ff0ff;
+  pointer-events: none;
+  z-index: 6;
+}
+
 .body-label__dot {
   width: 6px;
   height: 6px;

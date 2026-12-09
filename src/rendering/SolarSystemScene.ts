@@ -150,6 +150,8 @@ export class SolarSystemScene {
   private gravityWellMat: THREE.ShaderMaterial;
   private eclipticGridGroup: THREE.Group;
   public barycenterGroup: THREE.Group;
+  private barycenterLinkLine: THREE.Line;
+  private barycenterLabelEl: HTMLDivElement;
   private keplerSweepGroup: THREE.Group;
 
   // Instanced belts
@@ -287,10 +289,33 @@ export class SolarSystemScene {
     this.scene.add(this.eclipticGridGroup);
     this.rebuildEclipticGrid();
 
-    // Solar System Barycenter Marker
+    // Solar System Barycenter Marker (renders cleanly over solar glare via depthTest: false)
     this.barycenterGroup = this.buildBarycenterMarker();
     this.barycenterGroup.visible = this.options.showBarycenter;
     this.scene.add(this.barycenterGroup);
+
+    const linkGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ]);
+    const linkMat = new THREE.LineBasicMaterial({
+      color: 0x58e1ff,
+      transparent: true,
+      opacity: 0.78,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.barycenterLinkLine = new THREE.Line(linkGeo, linkMat);
+    this.barycenterLinkLine.renderOrder = 29;
+    this.barycenterLinkLine.frustumCulled = false;
+    this.barycenterLinkLine.visible = this.options.showBarycenter;
+    this.scene.add(this.barycenterLinkLine);
+
+    this.barycenterLabelEl = document.createElement('div');
+    this.barycenterLabelEl.className = 'body-label body-label--ssb';
+    this.barycenterLabelEl.innerHTML = `<span class="body-label__dot" style="background:#58e1ff"></span><span class="body-label__name">SSB 太阳系质心</span>`;
+    this.barycenterLabelEl.style.opacity = '0';
+    this.labelLayer.appendChild(this.barycenterLabelEl);
 
     // Kepler's 2nd Law Area Sweep Visualizer Group
     this.keplerSweepGroup = new THREE.Group();
@@ -611,22 +636,55 @@ export class SolarSystemScene {
 
   private buildBarycenterMarker(): THREE.Group {
     const group = new THREE.Group();
-    const mat = new THREE.LineBasicMaterial({ color: 0x58e1ff, transparent: true, opacity: 0.9 });
-    const size = 2.8;
+    const mat = new THREE.LineBasicMaterial({
+      color: 0x58e1ff,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const outerMat = new THREE.LineBasicMaterial({
+      color: 0x58e1ff,
+      transparent: true,
+      opacity: 0.52,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const size = 5.6;
     const pts = [
       new THREE.Vector3(-size, 0, 0), new THREE.Vector3(size, 0, 0),
       new THREE.Vector3(0, -size, 0), new THREE.Vector3(0, size, 0),
       new THREE.Vector3(0, 0, -size), new THREE.Vector3(0, 0, size),
     ];
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    group.add(new THREE.LineSegments(geo, mat));
+    const crosshair = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), mat);
+    crosshair.renderOrder = 30;
+    group.add(crosshair);
 
-    const ringPts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 48; i++) {
-      const a = (i / 48) * TWO_PI;
-      ringPts.push(new THREE.Vector3(Math.cos(a) * 1.4, 0, Math.sin(a) * 1.4));
+    const innerRingPts: THREE.Vector3[] = [];
+    const outerRingPts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 64; i++) {
+      const a = (i / 64) * TWO_PI;
+      innerRingPts.push(new THREE.Vector3(Math.cos(a) * 1.8, 0, Math.sin(a) * 1.8));
+      outerRingPts.push(new THREE.Vector3(Math.cos(a) * 3.6, 0, Math.sin(a) * 3.6));
     }
-    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ringPts), mat));
+    const innerRing = new THREE.Line(new THREE.BufferGeometry().setFromPoints(innerRingPts), mat);
+    innerRing.renderOrder = 30;
+    const outerRing = new THREE.Line(new THREE.BufferGeometry().setFromPoints(outerRingPts), outerMat);
+    outerRing.renderOrder = 30;
+    group.add(innerRing, outerRing);
+
+    const coreBeacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 14, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0x9cf4ff,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    coreBeacon.renderOrder = 31;
+    group.add(coreBeacon);
+
     return group;
   }
 
@@ -1530,15 +1588,30 @@ export class SolarSystemScene {
     this.updateGravityWell();
     this.updateKeplerSweepVisuals();
 
-    // Update Solar System Barycenter marker from live physical center of mass (same scale mapping as bodies)
+    // Update Solar System Barycenter marker from live physical center of mass (exact same scale mapping as bodies)
     const baryAU = this.physics.getBarycenterAU();
     mapHeliocentricVec3(baryAU, this.options.scaleMode, this.barycenterGroup.position);
 
     // Toggle auxiliary layers
     this.eclipticGridGroup.visible = this.options.showEclipticGrid;
     this.barycenterGroup.visible = this.options.showBarycenter;
+    this.barycenterLinkLine.visible = this.options.showBarycenter;
     if (this.options.showBarycenter) {
+      const sunVis = this.visuals.get('sun');
+      const sunR = sunVis ? sunVis.baseRadius : 4.6;
+      const markerScale = Math.max(0.85, sunR / 4.6);
+      this.barycenterGroup.scale.setScalar(markerScale);
       this.barycenterGroup.rotation.y = this.elapsedRealTime * 0.4;
+
+      const linkPos = this.barycenterLinkLine.geometry.attributes.position as THREE.BufferAttribute;
+      linkPos.setXYZ(0, this.sunScenePos.x, this.sunScenePos.y, this.sunScenePos.z);
+      linkPos.setXYZ(
+        1,
+        this.barycenterGroup.position.x,
+        this.barycenterGroup.position.y,
+        this.barycenterGroup.position.z
+      );
+      linkPos.needsUpdate = true;
     }
 
     // Update camera tracking & smooth transitions
@@ -2019,6 +2092,32 @@ export class SolarSystemScene {
       vis.labelEl.style.opacity = isFocused ? '1' : '0.86';
       vis.labelEl.style.pointerEvents = 'auto';
       vis.labelEl.classList.toggle('is-active', isFocused);
+    }
+
+    // Project Solar System Barycenter (SSB) badge cleanly below the crosshair when enabled
+    if (this.options.showBarycenter) {
+      this.tmpV1.copy(this.barycenterGroup.position);
+      this.tmpV1.project(this.camera);
+      const onScreen =
+        this.tmpV1.z <= 1 &&
+        this.tmpV1.z >= -1 &&
+        Math.abs(this.tmpV1.x) <= 1.02 &&
+        Math.abs(this.tmpV1.y) <= 1.02;
+      if (onScreen) {
+        const sx = (this.tmpV1.x * 0.5 + 0.5) * width;
+        const sy = (-this.tmpV1.y * 0.5 + 0.5) * height;
+        const inMargin = sy < 64 || sy > height - 88 || sx < 24 || sx > width - 24;
+        if (!inMargin) {
+          this.barycenterLabelEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${(sy + 18).toFixed(1)}px, 0) translate(-50%, 0)`;
+          this.barycenterLabelEl.style.opacity = '0.94';
+        } else {
+          this.barycenterLabelEl.style.opacity = '0';
+        }
+      } else {
+        this.barycenterLabelEl.style.opacity = '0';
+      }
+    } else {
+      this.barycenterLabelEl.style.opacity = '0';
     }
   }
 

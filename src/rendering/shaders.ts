@@ -1046,7 +1046,7 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
         // Smooth regularized Schwarzschild redshift & Flamm-style relativistic funnel curvature
         float rEff = max(r, uHorizon * 1.005);
         float z = sqrt(max(0.0, 1.0 - uHorizon / (rEff + 0.14 * uHorizon)));
-        float dSun = uDepth * pow(1.0 - z, 1.22) * (1.0 + 0.32 * (1.0 - smoothstep(0.0, 0.18, u)));
+        float dSun = uDepth * pow(max(0.0, 1.0 - z), 1.22) * (1.0 + 0.32 * (1.0 - smoothstep(0.0, 0.18, u)));
 
         // Shallow Newtonian dimples beneath every massive planet
         float phiP = 0.0;
@@ -1113,7 +1113,7 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
         vec3 coolLine = vec3(0.44, 0.53, 0.66);
         vec3 emberLine = vec3(0.46, 0.13, 0.06);
         vec3 lineCol = mix(emberLine, coolLine, smoothstep(0.28, 0.92, z));
-        float lineA = grid * (0.03 + 0.17 * pow(z, 0.85)) * edgeFade;
+        float lineA = grid * (0.03 + 0.17 * pow(max(0.0, z), 0.85)) * edgeFade;
 
         // Faint equipotential contours around planetary dimples
         float pc = aaLine(vPlanetDepth * 1.5, 1.0) * smoothstep(0.2, 1.4, vPlanetDepth);
@@ -1129,19 +1129,20 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
         vec3 col = (fillCol * fillA + lineCol * lineA * (1.0 - fillA)) / max(a, 1e-4);
 
         // Subtle grazing sheen on the funnel wall to read its 3D curvature (very low intensity)
-        float sheen = pow(1.0 - ndv, 3.0) * 0.065 * edgeFade * smoothstep(0.18, 0.78, z);
+        float sheen = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.0) * 0.065 * edgeFade * smoothstep(0.18, 0.78, z);
         col += vec3(0.26, 0.34, 0.50) * sheen;
         a = max(a, sheen * 0.55);
 
         // --- Photon sphere ring at r = 1.65 r_s (sits cleanly on the mid-shoulder, well above the bottom fade) ---
-        float pr = exp(-pow((r - uHorizon * 1.65) / (uHorizon * 0.11), 2.0)) * innerGlowFade;
+        float prOffset = (r - uHorizon * 1.65) / (uHorizon * 0.11);
+        float pr = exp(-prOffset * prOffset) * innerGlowFade;
         float shimmer = 0.80 + 0.20 * sin(vAngle * 5.0 - uTime * 1.6);
         col += vec3(0.95, 0.56, 0.26) * pr * 0.38 * shimmer;
         a = max(a, pr * 0.48);
 
         // --- Frame-dragging inflow spirals sinking toward the horizon ---
         float spiralCoord = vAngle / 6.2831853 * 3.0 + lr * 1.15 + uTime * 0.12;
-        float streak = aaLine(spiralCoord, 1.5) * smoothstep(0.96, 0.58, z) * smoothstep(0.12, 0.28, vU);
+        float streak = aaLine(spiralCoord, 1.5) * (1.0 - smoothstep(0.58, 0.96, z)) * smoothstep(0.12, 0.28, vU);
         col += vec3(0.62, 0.34, 0.16) * streak * 0.18;
         a = max(a, streak * 0.13);
 
@@ -1358,12 +1359,13 @@ export function createDistantGalaxyMaterial(options: {
         // Organic cloudy star-cluster texture along spiral arms
         float n1 = fbm(vec3(p * 4.8, 1.3)) * 0.5 + 0.5;
         float n2 = snoise(vec3(p * 14.0, 2.7)) * 0.5 + 0.5;
-        float radialDisk = smoothstep(1.0, 0.14, r) * smoothstep(0.03, 0.22, r);
+        float radialDisk = (1.0 - smoothstep(0.14, 1.0, r)) * smoothstep(0.03, 0.22, r);
         float arms = (armWave + secondaryArm) * radialDisk * (0.42 + 0.78 * n1);
 
         // Dark dust lane carving the trailing inner edge of spiral arms (or equatorial belt for edge-on)
-        float dust = pow(0.5 + 0.5 * cos(spiralPhase - 0.55), 3.2) * radialDisk * smoothstep(0.35, 0.75, n1);
-        float eqDust = uEdgeOnDust * exp(-pow(p.y * 16.0, 2.0)) * smoothstep(0.95, 0.15, abs(p.x)) * 0.78;
+        float dust = pow(max(0.0, 0.5 + 0.5 * cos(spiralPhase - 0.55)), 3.2) * radialDisk * smoothstep(0.35, 0.75, n1);
+        float eqDustY = p.y * 16.0;
+        float eqDust = uEdgeOnDust * exp(-eqDustY * eqDustY) * (1.0 - smoothstep(0.15, 0.95, abs(p.x))) * 0.78;
 
         // Faint rose H-II star-forming knots sparkling along outer spiral ridges
         float knots = smoothstep(0.68, 0.92, n2) * armWave * radialDisk * 0.55;
@@ -1371,7 +1373,7 @@ export function createDistantGalaxyMaterial(options: {
         vec3 col = uCoreColor * bulge + uArmColor * arms * 0.95 + uKnotColor * knots;
         col *= (1.0 - dust * 0.45) * (1.0 - eqDust);
 
-        float edgeFade = smoothstep(1.0, 0.45, r);
+        float edgeFade = 1.0 - smoothstep(0.45, 1.0, r);
         float alpha = clamp((bulge * 0.85 + arms * 0.75 + knots * 0.4) * edgeFade * uOpacity, 0.0, 1.0);
         if (alpha < 0.004) discard;
 
@@ -1425,10 +1427,12 @@ export function createDistantBlackHoleMaterial(): THREE.ShaderMaterial {
         float shadowMask = 1.0 - smoothstep(rShadow * 0.94, rShadow * 1.06, r);
 
         // 2. Razor-thin Einstein Photon Ring right around the shadow rim
-        float photonRing = exp(-pow((r - rShadow * 1.09) / 0.018, 2.0));
+        float prDist = (r - rShadow * 1.09) / 0.018;
+        float photonRing = exp(-prDist * prDist);
 
         // 3. Gravitationally Lensed Upper & Lower Halo Arcs (warped far side of the accretion disk!)
-        float lensedBand = exp(-pow((r - rShadow * 1.32) / 0.095, 2.0)) * smoothstep(0.05, 0.42, abs(p.y) / max(r, 0.001));
+        float lbDist = (r - rShadow * 1.32) / 0.095;
+        float lensedBand = exp(-lbDist * lbDist) * smoothstep(0.05, 0.42, abs(p.y) / max(r, 0.001));
         float lensedFlow = fbm(vec3(angle * 2.2 - uTime * 0.28, r * 12.0, 0.7)) * 0.5 + 0.5;
         float lensedGlow = lensedBand * (0.45 + 0.75 * lensedFlow);
 
@@ -1452,7 +1456,8 @@ export function createDistantBlackHoleMaterial(): THREE.ShaderMaterial {
 
         // 5. Ultra-delicate relativistic ionized polar jets (M87* style mystery)
         float jetWidth = 0.032 + abs(p.y) * 0.075;
-        float jetCore = exp(-pow(p.x / jetWidth, 2.0)) * smoothstep(rShadow * 0.95, rShadow * 1.6, abs(p.y)) * exp(-abs(p.y) * 2.6);
+        float jetX = p.x / jetWidth;
+        float jetCore = exp(-jetX * jetX) * smoothstep(rShadow * 0.95, rShadow * 1.6, abs(p.y)) * exp(-abs(p.y) * 2.6);
         float jetNoise = 0.6 + 0.4 * snoise(vec3(p.x * 16.0, p.y * 9.0 - sign(p.y) * uTime * 0.6, 1.1));
         vec3 jetCol = vec3(0.32, 0.58, 0.95) * jetCore * jetNoise * 0.42;
 
@@ -1473,7 +1478,7 @@ export function createDistantBlackHoleMaterial(): THREE.ShaderMaterial {
         // Shadow dominates inside event horizon except where front accretion disk crosses in front
         float darkAlpha = shadowMask * (1.0 - clamp(frontDiskMask * 1.2, 0.0, 0.92));
         float glowAlpha = clamp(glowStrength * 0.65 + jetCore * 0.22 + outerAura, 0.0, 0.95);
-        float edgeFade = smoothstep(1.0, 0.72, r);
+        float edgeFade = 1.0 - smoothstep(0.72, 1.0, r);
 
         float finalA = clamp((darkAlpha + glowAlpha * (1.0 - darkAlpha)) * edgeFade, 0.0, 0.98);
         vec3 finalCol = mix(emitCol, vec3(0.002, 0.002, 0.004), darkAlpha / max(finalA, 0.001));
@@ -1535,7 +1540,7 @@ export function createNebulaCloudMaterial(
         float cloud = fbm(q * 1.65 + vec3(warp * 1.3, -warp * 1.1, t * 0.5));
         float detail = 1.0 - abs(snoise(q * 3.4 + vec3(warp)));
 
-        float mask = smoothstep(1.0, 0.18, r);
+        float mask = 1.0 - smoothstep(0.18, 1.0, r);
         float density = smoothstep(-0.12, 0.58, cloud) * mask * (0.65 + 0.35 * detail);
 
         vec3 col = mix(uColorA, uColorB, smoothstep(-0.2, 0.5, warp + detail * 0.35));
