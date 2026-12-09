@@ -51,6 +51,13 @@ export interface CelestialBodySpec {
   ringInnerRatio?: number;
   ringOuterRatio?: number;
   elements?: KeplerElements;
+  /** Optional epoch-specific osculating elements (e.g., JPL Horizons 2061 return for 1P/Halley) */
+  epochElements?: Array<{
+    minJD: number;
+    maxJD: number;
+    elements: KeplerElements;
+    sourceNote: string;
+  }>;
   compositionZh: string;
   summaryZh: string;
 }
@@ -402,14 +409,32 @@ export const SOLAR_SYSTEM_CATALOG: CelestialBodySpec[] = [
     colorHex: '#7ef2ff',
     orbitColorHex: '#5bd8e8',
     elements: {
-      a: 17.834144,
-      e: 0.9671429,
-      i: 162.26269,
-      omega: 111.33249,
-      Omega: 58.42008,
-      M0: 0.0,
-      epochJD: 2446467.395, // 1986-02-05.895 TT Perihelion -> next return 2061-07
+      // NASA/JPL Horizons (JPL#75, DE441) osculating elements at J2000.0 (2000-01-01 12:00 TDB)
+      a: 17.9215495,
+      e: 0.96727020,
+      i: 162.19604,
+      omega: 112.44962,
+      Omega: 59.50787,
+      M0: 65.84890,
+      epochJD: J2000_JD,
     },
+    epochElements: [
+      {
+        // Covers 2050-01-01 to 2080-01-01 using JPL Horizons (JPL#75, DE441) 2061 return osculating orbit
+        minJD: 2469807.5,
+        maxJD: 2480765.5,
+        sourceNote: 'NASA/JPL Horizons (JPL#75, DE441) 2061-Jul-28 perihelion osculating elements',
+        elements: {
+          a: 17.7355786371, // q / (1 - e), q = 0.5927819456 AU
+          e: 0.9665767671,
+          i: 161.9651213,
+          omega: 112.0521038,
+          Omega: 59.3923157,
+          M0: 0.0,
+          epochJD: 2474034.220125, // 2061-07-28 17:17 TDB perihelion Tp
+        },
+      },
+    ],
     compositionZh: '水冰与尘埃彗核 · 太阳风离子尾 · 辐射压尘埃尾',
     summaryZh: '著名的逆行短周期彗星（倾角 162.3°，偏心率 0.967），近日点速度高达 54.6 km/s，太阳辐射令冰核升华形成永远背向太阳的蔚蓝离子尾与弯曲尘埃尾。',
   },
@@ -735,6 +760,20 @@ export function sampleKeplerOrbit(el: KeplerElements, segments = 256): Vec3[] {
     pts.push({ x: xEcl, y: zEcl, z: -yEcl });
   }
   return pts;
+}
+
+export function getElementsForEpoch(
+  spec: CelestialBodySpec,
+  jd: number
+): KeplerElements | undefined {
+  if (spec.epochElements) {
+    for (const entry of spec.epochElements) {
+      if (jd >= entry.minJD && jd <= entry.maxJD) {
+        return entry.elements;
+      }
+    }
+  }
+  return spec.elements;
 }
 
 export function getGravitationalParam(massSolar: number): number {

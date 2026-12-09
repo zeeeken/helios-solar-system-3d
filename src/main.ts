@@ -1,5 +1,6 @@
 import './styles/observatory.css';
 import { dateToJulianDate } from './physics/constants';
+import { SimulationClock } from './physics/clock';
 import { SolarSystemPhysics } from './physics/integrator';
 import { SolarSystemScene } from './rendering/SolarSystemScene';
 import { ObservatoryHUD } from './ui/ObservatoryHUD';
@@ -24,6 +25,12 @@ function bootstrap(): void {
 
   hud = new ObservatoryHUD(hudRoot, physics, scene);
 
+  // Foreground-accurate frame clock (unbiased low-FPS tracking & clean background-tab recovery)
+  const clock = new SimulationClock(1.5);
+  document.addEventListener('visibilitychange', () => {
+    clock.setDocumentHidden(document.hidden);
+  });
+
   // Initial graceful solar system framing
   scene.focusBody('sun', true);
 
@@ -32,6 +39,7 @@ function bootstrap(): void {
     physics,
     scene,
     hud,
+    clock,
   };
 
   // Smoothly dismiss loader once first frame renders
@@ -42,36 +50,32 @@ function bootstrap(): void {
     }
   });
 
-  let lastFrameTime = performance.now();
   let hudAccumulator = 0;
-  let smoothFps = 60;
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
 
-    const rawDt = (now - lastFrameTime) / 1000;
-    lastFrameTime = now;
-    // Clamp frame delta to protect stability on tab switch
-    const dt = Math.min(rawDt, 0.05);
-    if (dt > 0.0001) {
-      smoothFps = smoothFps * 0.92 + (1 / dt) * 0.08;
+    const tick = clock.tick(
+      now,
+      Boolean(hud && hud.isPlaying),
+      hud ? hud.daysPerSec : 0,
+      hud ? hud.timeDirection : 1
+    );
+
+    // Advance symplectic N-body integrator using true foreground elapsed time (substeps bounded in physics.step)
+    if (tick.simDeltaDays !== 0) {
+      physics.step(tick.simDeltaDays);
     }
 
-    // Step symplectic N-body integrator
-    if (hud && hud.isPlaying) {
-      const simDeltaDays = dt * hud.daysPerSec * hud.timeDirection;
-      physics.step(simDeltaDays);
-    }
+    // Render 3D scene & post-processing (visual damping delta clamped separately from physics)
+    scene.render(tick.visualDtSec);
 
-    // Render 3D scene & post-processing
-    scene.render(dt);
-
-    // Refresh HUD telemetry at ~16 Hz for crisp readability & zero layout thrash
-    hudAccumulator += dt;
+    // Refresh HUD telemetry at ~16 Hz (or immediately on low-FPS frames)
+    hudAccumulator += tick.foregroundDtSec > 0 ? tick.foregroundDtSec : tick.visualDtSec;
     if (hud && hudAccumulator >= 0.06) {
       hudAccumulator = 0;
       const diag = physics.computeDiagnostics();
-      hud.update(diag, smoothFps);
+      hud.update(diag, tick.fps);
     }
   }
 

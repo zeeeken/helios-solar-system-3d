@@ -14,6 +14,7 @@ import {
   CelestialBodySpec,
   SOLAR_SYSTEM_CATALOG,
   Vec3,
+  getElementsForEpoch,
   keplerToCartesian,
 } from './ephemeris';
 
@@ -61,6 +62,14 @@ export interface SimulationBody {
   telemetry: BodyTelemetry;
 }
 
+export const MAX_KEPLER_SWEEP_POINTS = 64;
+
+export interface KeplerSweepWedge {
+  points: Vec3[];
+  areaAU2: number;
+  ageDays: number;
+}
+
 export interface SystemDiagnostics {
   julianDate: number;
   kineticEnergyJ: number;
@@ -99,12 +108,12 @@ export class SolarSystemPhysics {
   private energyInitialized = false;
   private lastSubsteps = 1;
 
-  // Kepler 2nd Law equal-area sweep samples for focused body
+  // Kepler 2nd Law equal-area sweep samples for focused body (visual points capped at MAX_KEPLER_SWEEP_POINTS)
   public sweepBodyId: string | null = null;
-  public sweepWedges: { points: Vec3[]; areaAU2: number; ageDays: number }[] = [];
-  private activeSweepPoints: Vec3[] = [];
-  private activeSweepDuration = 0;
-  private activeSweepArea = 0;
+  public sweepWedges: KeplerSweepWedge[] = [];
+  public activeSweepWedge: KeplerSweepWedge | null = null;
+  private lastSweepRelPos: Vec3 | null = null;
+  private sweepVisualAccumDays = 0;
   private sweepIntervalDays = 14;
 
   constructor(initialJD?: number) {
@@ -119,18 +128,19 @@ export class SolarSystemPhysics {
     this.bodyMap.clear();
     this.customBodyCounter = 0;
     this.sweepWedges = [];
-    this.activeSweepPoints = [];
-    this.activeSweepDuration = 0;
-    this.activeSweepArea = 0;
+    this.activeSweepWedge = null;
+    this.lastSweepRelPos = null;
+    this.sweepVisualAccumDays = 0;
 
     // 1. Create heliocentric bodies first (Sun, planets, dwarf, comet)
     for (const spec of SOLAR_SYSTEM_CATALOG) {
       if (spec.category === 'moon') continue;
       let pos: Vec3 = { x: 0, y: 0, z: 0 };
       let vel: Vec3 = { x: 0, y: 0, z: 0 };
-      if (spec.elements) {
+      const elements = getElementsForEpoch(spec, this.julianDate);
+      if (elements) {
         const mu = G_ASTRO * (1.0 + spec.massSolar);
-        const state = keplerToCartesian(spec.elements, this.julianDate, mu);
+        const state = keplerToCartesian(elements, this.julianDate, mu);
         pos = state.pos;
         vel = state.vel;
       }
@@ -196,6 +206,13 @@ export class SolarSystemPhysics {
     this.energyInitialized = false;
     this.computeDiagnostics();
     this.updateAllTelemetry();
+
+    // Re-seed Kepler sweep cleanly if a sweep body was active before epoch reset
+    if (this.sweepBodyId) {
+      const prevId = this.sweepBodyId;
+      this.sweepBodyId = null;
+      this.setSweepBody(prevId);
+    }
   }
 
   private emptyTelemetry(): BodyTelemetry {
@@ -472,8 +489,9 @@ export class SolarSystemPhysics {
     const primary = this.getHeliocentricBodies();
 
     // Adaptive substep count so fast inner orbits (Mercury 88d) & eccentric comets remain accurate
+    // even during low-FPS foreground frames at high warp speeds
     const maxStepDays = 0.25;
-    const substeps = Math.max(1, Math.min(200, Math.ceil(Math.abs(deltaDays) / maxStepDays)));
+    const substeps = Math.max(1, Math.min(1500, Math.ceil(Math.abs(deltaDays) / maxStepDays)));
     const h = deltaDays / substeps;
     this.lastSubsteps = substeps;
 
@@ -530,6 +548,11 @@ export class SolarSystemPhysics {
         b.pos.x += YOSHIDA_C[3] * h * b.vel.x;
         b.pos.y += YOSHIDA_C[3] * h * b.vel.y;
         b.pos.z += YOSHIDA_C[3] * h * b.vel.z;
+      }
+
+      // Accumulate Kepler 2nd Law area per substep for frame-rate-independent accuracy
+      if (this.sweepBodyId) {
+        this.updateKeplerSweep(h);
       }
     }
 
@@ -590,8 +613,6 @@ export class SolarSystemPhysics {
       }
     }
 
-    // Update Kepler's 2nd Law equal-area sweep wedges if enabled
-    this.updateKeplerSweep(deltaDays);
     this.updateAllTelemetry();
   }
 
@@ -599,57 +620,132 @@ export class SolarSystemPhysics {
     if (this.sweepBodyId === bodyId) return;
     this.sweepBodyId = bodyId;
     this.sweepWedges = [];
-    this.activeSweepPoints = [];
-    this.activeSweepDuration = 0;
-    this.activeSweepArea = 0;
+    this.activeSweepWedge = null;
+    this.lastSweepRelPos = null;
+    this.sweepVisualAccumDays = 0;
 
     if (bodyId) {
       const b = this.bodyMap.get(bodyId);
-      if (b) {
+      const sun = this.bodyMap.get('sun');
+      if (b && sun && b.spec.id !== 'sun' && b.spec.category !== 'moon') {
         const period = b.spec.orbitalPeriodDays || 365;
         // 1/12th of orbital period makes equal-area wedges vividly clear
         this.sweepIntervalDays = Math.max(4, Math.min(180, period / 12));
-        this.activeSweepPoints.push({ ...b.pos });
+        // Always use heliocentric coordinates (body - sun) for start and all subsequent points
+        const relStart: Vec3 = {
+          x: b.pos.x - sun.pos.x,
+          y: b.pos.y - sun.pos.y,
+          z: b.pos.z - sun.pos.z,
+        };
+        this.lastSweepRelPos = { ...relStart };
+        this.activeSweepWedge = {
+          points: [{ ...relStart }],
+          areaAU2: 0,
+          ageDays: 0,
+        };
       }
     }
   }
 
-  private updateKeplerSweep(deltaDays: number): void {
-    if (!this.sweepBodyId) return;
+  private updateKeplerSweep(substepDays: number): void {
+    if (!this.sweepBodyId || !this.activeSweepWedge) return;
     const body = this.bodyMap.get(this.sweepBodyId);
     const sun = this.bodyMap.get('sun');
     if (!body || !sun || body.spec.id === 'sun' || body.spec.category === 'moon') return;
 
-    const relCur = {
+    const dtAbs = Math.abs(substepDays);
+    if (dtAbs <= 0) return;
+
+    const relCur: Vec3 = {
       x: body.pos.x - sun.pos.x,
       y: body.pos.y - sun.pos.y,
       z: body.pos.z - sun.pos.z,
     };
 
-    const prev = this.activeSweepPoints[this.activeSweepPoints.length - 1];
+    const prev = this.lastSweepRelPos;
+    let stepArea = 0;
     if (prev) {
-      // Triangle area = 0.5 * |r1 x r2|
+      // Exact heliocentric triangle area = 0.5 * |r_prev x r_cur| (decoupled from visual point cap)
       const cx = prev.y * relCur.z - prev.z * relCur.y;
       const cy = prev.z * relCur.x - prev.x * relCur.z;
       const cz = prev.x * relCur.y - prev.y * relCur.x;
-      this.activeSweepArea += 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+      stepArea = 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
     }
 
-    this.activeSweepPoints.push(relCur);
-    this.activeSweepDuration += Math.abs(deltaDays);
+    const wedge = this.activeSweepWedge;
+    const remainingDays = this.sweepIntervalDays - wedge.ageDays;
 
-    if (this.activeSweepDuration >= this.sweepIntervalDays) {
+    if (prev && dtAbs >= remainingDays && remainingDays > 0) {
+      // Split substep linearly at the exact wedge boundary so area & seam are frame-rate independent
+      const frac = Math.max(0, Math.min(1, remainingDays / dtAbs));
+      const boundary: Vec3 = {
+        x: prev.x + (relCur.x - prev.x) * frac,
+        y: prev.y + (relCur.y - prev.y) * frac,
+        z: prev.z + (relCur.z - prev.z) * frac,
+      };
+      const firstArea = stepArea * frac;
+      const secondArea = stepArea - firstArea;
+      const overflowDays = dtAbs - remainingDays;
+
+      wedge.areaAU2 += firstArea;
+      wedge.ageDays += remainingDays;
+      this.appendSweepVisualPoint(wedge, boundary, true);
+
       this.sweepWedges.push({
-        points: [...this.activeSweepPoints],
-        areaAU2: this.activeSweepArea,
-        ageDays: this.activeSweepDuration,
+        points: wedge.points.map((p) => ({ ...p })),
+        areaAU2: wedge.areaAU2,
+        ageDays: wedge.ageDays,
       });
       if (this.sweepWedges.length > 6) {
         this.sweepWedges.shift();
       }
-      this.activeSweepPoints = [relCur];
-      this.activeSweepDuration = 0;
-      this.activeSweepArea = 0;
+
+      // Start next wedge cleanly from the exact same boundary point for zero-gap continuity
+      const nextWedge: KeplerSweepWedge = {
+        points: [{ ...boundary }],
+        areaAU2: secondArea,
+        ageDays: overflowDays,
+      };
+      this.activeSweepWedge = nextWedge;
+      this.sweepVisualAccumDays = overflowDays;
+      if (overflowDays > 0) {
+        this.appendSweepVisualPoint(nextWedge, relCur, false);
+      }
+      this.lastSweepRelPos = { ...relCur };
+      return;
+    }
+
+    wedge.areaAU2 += stepArea;
+    wedge.ageDays += dtAbs;
+    this.sweepVisualAccumDays += dtAbs;
+    this.appendSweepVisualPoint(wedge, relCur, false);
+    this.lastSweepRelPos = { ...relCur };
+  }
+
+  private appendSweepVisualPoint(wedge: KeplerSweepWedge, relCur: Vec3, forceBoundary: boolean): void {
+    const pts = wedge.points;
+    const sampleStepDays = this.sweepIntervalDays / (MAX_KEPLER_SWEEP_POINTS - 2);
+
+    if (pts.length === 1) {
+      pts.push({ ...relCur });
+      return;
+    }
+
+    if (forceBoundary) {
+      if (pts.length < MAX_KEPLER_SWEEP_POINTS) {
+        pts.push({ ...relCur });
+      } else {
+        pts[pts.length - 1] = { ...relCur };
+      }
+      return;
+    }
+
+    // Reserve the final slot for the live/closing boundary point so total count never exceeds MAX_KEPLER_SWEEP_POINTS
+    if (this.sweepVisualAccumDays >= sampleStepDays && pts.length < MAX_KEPLER_SWEEP_POINTS - 1) {
+      this.sweepVisualAccumDays = 0;
+      pts.push({ ...relCur });
+    } else {
+      pts[pts.length - 1] = { ...relCur };
     }
   }
 
@@ -729,6 +825,25 @@ export class SolarSystemPhysics {
         isEscaping,
       };
     }
+  }
+
+  /**
+   * Compute live Solar System Barycenter (center of mass of all heliocentric bodies) in AU.
+   */
+  public getBarycenterAU(): Vec3 {
+    const primary = this.getHeliocentricBodies();
+    let totalMass = 0;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (let i = 0; i < primary.length; i++) {
+      const bi = primary[i];
+      totalMass += bi.massSolar;
+      cx += bi.massSolar * bi.pos.x;
+      cy += bi.massSolar * bi.pos.y;
+      cz += bi.massSolar * bi.pos.z;
+    }
+    return totalMass > 0 ? { x: cx / totalMass, y: cy / totalMass, z: cz / totalMass } : { x: 0, y: 0, z: 0 };
   }
 
   public computeDiagnostics(): SystemDiagnostics {

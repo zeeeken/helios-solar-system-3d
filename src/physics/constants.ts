@@ -35,7 +35,9 @@ export const ENERGY_ASTRO_TO_JOULES =
 
 // Reference Epochs
 export const J2000_JD = 2451545.0; // 2000-01-01 12:00:00 TT
-export const HALLEY_2061_JD = 2474046.5; // ~2061-07-28 Perihelion
+// Exact 1P/Halley 2061 perihelion Tp from NASA/JPL Horizons (JPL#75, DE441): 2061-07-28 17:17 TDB
+export const HALLEY_2061_JD = 2474034.220125;
+export const HALLEY_2061_JUMP_LEAD_DAYS = 35;
 
 export const DEG2RAD = Math.PI / 180;
 export const RAD2DEG = 180 / Math.PI;

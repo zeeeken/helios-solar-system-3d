@@ -31,8 +31,10 @@ export function mapHeliocentricDistance(rAU: number, mode: ScaleMode): number {
     return rAU * 34.0;
   }
   if (mode === 'true_size') {
-    // Give extra inner clearance so Sun radius (~10.9 units) never clips Mercury
-    return 14.5 + 16.5 * Math.pow(rAU, 0.54) + 4.8 * Math.log(1 + 2.0 * rAU);
+    // Smooth inner clearance ramp from 0 at r=0 (continuous for barycenter & solar wobble)
+    // while keeping Mercury (0.387 AU -> ~25.8u) well clear of the Sun (radius 10.9u)
+    const smoothClearance = 14.5 * (rAU / (rAU + 0.04));
+    return smoothClearance + 16.5 * Math.pow(rAU, 0.54) + 4.8 * Math.log(1 + 2.0 * rAU);
   }
   // Observatory mode: graceful monotonic radial mapping
   return 16.0 * Math.pow(rAU, 0.52) + 4.5 * Math.log(1 + 2.2 * rAU);

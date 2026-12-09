@@ -1,5 +1,6 @@
 import {
   HALLEY_2061_JD,
+  HALLEY_2061_JUMP_LEAD_DAYS,
   J2000_JD,
   dateToJulianDate,
   formatJulianDate,
@@ -325,6 +326,9 @@ export class ObservatoryHUD {
                 <div class="diag-row"><span>质心偏离太阳中心</span><span id="diag-bary">—</span></div>
                 <div class="diag-row"><span>渲染帧率 / 子步数</span><span id="diag-fps">60 FPS</span></div>
               </div>
+              <p class="section-hint" style="font-size:10px; opacity:0.78;">
+                星空底图：NASA/Goddard SVS 4851 (Gaia DR2/Tycho-2) · 亮星表：ESA Hipparcos (VizieR I/239, V≤6) · 哈雷 2061 星历：NASA/JPL Horizons (JPL#75/DE441)
+              </p>
             </div>
           </div>
         </aside>
@@ -549,6 +553,7 @@ export class ObservatoryHUD {
       rngMass.value = '1.00';
       valMass.textContent = '1.00 M☉';
       this.scene.syncBodiesWithPhysics();
+      this.scene.refreshEpochOrbits();
       if (focusId) {
         this.scene.focusBody(focusId);
         this.selectBody(focusId, false);
@@ -564,8 +569,9 @@ export class ObservatoryHUD {
       resetEpoch(J2000_JD);
     });
     this.root.querySelector('#btn-epoch-halley')!.addEventListener('click', () => {
-      // Jump 35 days before 2061 perihelion so users watch Halley plunge through the inner Solar System!
-      resetEpoch(HALLEY_2061_JD - 35, 'halley');
+      // Jump 35 days before NASA/JPL Horizons 2061-07-28 17:17 TDB perihelion (Tp = JD 2474034.220125)
+      resetEpoch(HALLEY_2061_JD - HALLEY_2061_JUMP_LEAD_DAYS, 'halley');
+      this.timeDirection = 1;
       this.daysPerSec = 12;
       this.isPlaying = true;
       this.syncTransportUI();

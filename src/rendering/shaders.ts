@@ -1152,77 +1152,87 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
 }
 
 /**
- * Multi-spectral starfield shader with realistic airy-disk PSF glow, gentle scintillation,
- * and delicate 4-point observatory diffraction spikes on the brightest landmark stars.
+ * Real ESA Hipparcos Starfield Shader (Vmag <= 6, J2000 ICRS -> Ecliptic -> Scene axes).
+ * Placed on a camera-locked celestial sphere (infinite distance, rotation-only response).
+ * Smaller Vmag produces brighter/larger points; B-V color index drives blackbody color.
  */
 export function createStarfieldMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
       uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      uViewportHeight: { value: window.innerHeight || 900 },
     },
     transparent: true,
+    depthTest: false,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */ `
       attribute float aSize;
       attribute float aPhase;
       attribute vec3 aColor;
+      attribute float aSpike;
       uniform float uTime;
       uniform float uPixelRatio;
+      uniform float uViewportHeight;
 
       varying vec3 vColor;
       varying float vTwinkle;
-      varying float vBright;
+      varying float vSpike;
 
       void main() {
         vColor = aColor;
-        vTwinkle = 0.85 + 0.15 * sin(uTime * 1.35 + aPhase);
-        vBright = smoothstep(3.8, 7.8, aSize);
+        // Subtle atmospheric-free scintillation only on bright stars
+        vTwinkle = 0.94 + 0.06 * sin(uTime * 1.15 + aPhase);
+        vSpike = aSpike;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * uPixelRatio * (380.0 / max(110.0, -mvPosition.z));
-        gl_PointSize = clamp(gl_PointSize, 1.0, 28.0);
+        // Perspective-invariant angular point size on infinite sky sphere
+        float hScale = clamp(uViewportHeight / 900.0, 0.75, 1.5);
+        gl_PointSize = clamp(aSize * uPixelRatio * hScale, 1.25, 22.0);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying float vTwinkle;
-      varying float vBright;
+      varying float vSpike;
 
       void main() {
         vec2 uv = gl_PointCoord - 0.5;
         float d = length(uv) * 2.0;
         if (d > 1.0) discard;
-        float core = exp(-d * d * 9.0);
-        float halo = exp(-d * d * 2.5) * 0.34;
+        float core = exp(-d * d * 10.5);
+        float halo = exp(-d * d * 2.8) * 0.28;
 
-        // Crisp 4-point JWST/Hubble telescope diffraction spikes on brightest landmark stars
-        float sx = exp(-abs(uv.y) * 32.0) * exp(-abs(uv.x) * 3.2);
-        float sy = exp(-abs(uv.x) * 32.0) * exp(-abs(uv.y) * 3.2);
-        float spikes = (sx + sy) * 0.72 * vBright;
+        // Subtle 4-point diffraction glint strictly on brightest hero stars (Vmag < 1.2)
+        float sx = exp(-abs(uv.y) * 34.0) * exp(-abs(uv.x) * 3.6);
+        float sy = exp(-abs(uv.x) * 34.0) * exp(-abs(uv.y) * 3.6);
+        float spikes = (sx + sy) * 0.48 * vSpike;
 
         float intensity = (core + halo + spikes) * vTwinkle;
-        gl_FragColor = vec4(vColor * intensity * 1.48, clamp(intensity, 0.0, 1.0));
+        gl_FragColor = vec4(vColor * intensity, clamp(intensity, 0.0, 1.0));
       }
     `,
   });
 }
 
 /**
- * Rich Deep-Cosmos Celestial Sky Dome Shader:
- * - Sculpted Milky Way galactic band (tilted 60.2 deg) with golden Sagittarius core
- *   and high-contrast dark molecular dust rifts
- * - Painterly H-II rose-crimson & ionized O-III teal emission nebulae, sapphire reflection
- *   veils, and delicate supernova remnant filaments
- * - Subtle unresolved background star-cloud micro-sparkle for true cosmic scale
+ * Real-Orientation NASA SVS 4851 Deep Star Maps Milky Way Backdrop Shader.
+ * Samples equirectangular celestial texture in exact ICRS/J2000 equatorial coordinates:
+ * - Scene (X, Y, Z) -> J2000 Ecliptic (X, -Z, Y) -> J2000 Equatorial (obliquity 23.4392911 deg)
+ * - NASA SVS 4851 convention: image center u=0.5 is RA 0h, RA increases to the LEFT
+ * - Controlled exposure & contrast so planet limbs, orbits, and labels remain crisp against Sagittarius.
  */
-export function createMilkyWayMaterial(): THREE.ShaderMaterial {
+export function createMilkyWayMaterial(milkyMap?: THREE.Texture): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTime: { value: 0 },
+      uMilkyMap: { value: milkyMap ?? null },
+      uHasMap: { value: milkyMap ? 1.0 : 0.0 },
+      uExposure: { value: 0.62 },
+      uContrast: { value: 1.14 },
     },
     side: THREE.BackSide,
+    depthTest: false,
     depthWrite: false,
     transparent: false,
     vertexShader: /* glsl */ `
@@ -1233,107 +1243,43 @@ export function createMilkyWayMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float uTime;
+      uniform sampler2D uMilkyMap;
+      uniform float uHasMap;
+      uniform float uExposure;
+      uniform float uContrast;
       varying vec3 vDir;
-      ${SIMPLEX_NOISE_3D_GLSL}
-
-      float ridgedFbm(vec3 p) {
-        float val = 0.0;
-        float amp = 0.55;
-        for (int i = 0; i < 4; i++) {
-          float n = 1.0 - abs(snoise(p));
-          val += amp * n * n;
-          p *= 2.12;
-          amp *= 0.48;
-        }
-        return val;
-      }
 
       void main() {
+        vec3 bg = vec3(0.005, 0.007, 0.014);
+        if (uHasMap < 0.5) {
+          gl_FragColor = vec4(bg, 1.0);
+          return;
+        }
+
         vec3 d = normalize(vDir);
+        // Scene (X, Y, Z) -> J2000 Ecliptic (xEcl, yEcl, zEcl) = (X, -Z, Y)
+        vec3 ecl = vec3(d.x, -d.z, d.y);
 
-        // Rotate into galactic coordinates (inclined 60.2 deg to ecliptic, rotated so rich nebula/core frame nicely in default overview)
-        float inc = 1.0507;
-        float ci = cos(inc), si = sin(inc);
-        vec3 g = vec3(
-          d.x,
-          d.y * ci - d.z * si,
-          d.y * si + d.z * ci
+        // J2000 Ecliptic -> ICRS/J2000 Equatorial (obliquity 23.4392911 deg)
+        const float COS_EPS = 0.917482062;
+        const float SIN_EPS = 0.397777156;
+        vec3 eq = vec3(
+          ecl.x,
+          ecl.y * COS_EPS - ecl.z * SIN_EPS,
+          ecl.y * SIN_EPS + ecl.z * COS_EPS
         );
 
-        // --- 1. Deep abyssal space gradient (never flat black: subtle cold cosmic dust veil) ---
-        float voidFlow = fbm(d * 2.1 + vec3(0.4, -0.7, 1.1)) * 0.5 + 0.5;
-        vec3 col = mix(vec3(0.005, 0.008, 0.017), vec3(0.014, 0.020, 0.042), voidFlow);
+        // NASA SVS 4851 celestial equirectangular convention: center u=0.5 is RA 0h, RA increases left
+        float ra = atan(eq.y, eq.x);
+        float dec = asin(clamp(eq.z, -1.0, 1.0));
+        float u = fract(0.5 - ra / 6.28318530718);
+        float v = clamp(0.5 + dec / 3.14159265359, 0.0005, 0.9995);
 
-        // --- 2. Sculpted Milky Way Galactic Plane & Dark Molecular Dust Rift ---
-        float lat = g.y;
-        float bandTight = exp(-pow(lat * 6.2, 2.0));
-        float bandWide  = exp(-pow(lat * 2.35, 2.0));
-
-        vec3 warp = vec3(
-          fbm(g * 3.0 + vec3(1.2, 0.0, -0.8)),
-          fbm(g * 3.0 + vec3(-2.1, 1.4, 0.6)),
-          fbm(g * 3.0 + vec3(0.5, -1.7, 2.2))
-        );
-        float starClouds = clamp(fbm(g * 4.2 + warp * 0.85) * 0.65 + 0.55, 0.0, 1.25);
-        float filaments  = ridgedFbm(g * 5.8 + warp * 0.65);
-
-        // High-contrast dark Barnard dust lanes carving dramatically across the bright galactic equator
-        float dustNoise = fbm(g * 8.5 + warp * 1.15 - vec3(2.4, 0.8, 3.0));
-        float fineDust  = ridgedFbm(g * 14.0 + warp * 0.7);
-        float darkRift  = smoothstep(-0.14, 0.34, dustNoise + fineDust * 0.28) * exp(-pow((lat + warp.y * 0.06) * 11.5, 2.0));
-
-        // Luminous warm Sagittarius Galactic Core (angled to appear in the dramatic rear-left/back vista)
-        vec3 coreAxis = normalize(vec3(-0.35, 0.0, -0.93));
-        float coreAlign = max(0.0, dot(normalize(vec3(g.x, 0.0, g.z)), coreAxis));
-        float coreBulge = pow(coreAlign, 3.0) * exp(-pow(lat * 3.6, 2.0));
-
-        vec3 milkySapphire = vec3(0.052, 0.082, 0.172) * bandWide * starClouds;
-        vec3 milkyGold     = vec3(0.22, 0.152, 0.098) * (bandTight * 0.46 + coreBulge * 0.96) * (0.55 + 0.55 * starClouds);
-        vec3 milkyFilament = vec3(0.11, 0.15, 0.24) * bandTight * pow(filaments, 1.8) * 0.56;
-
-        col += (milkySapphire + milkyGold + milkyFilament) * (1.0 - darkRift * 0.86);
-
-        // Subtle unresolved galactic star-dust micro-shimmer along the Milky Way
-        float microStars = smoothstep(0.66, 0.94, snoise(g * 115.0));
-        col += vec3(0.55, 0.64, 0.82) * microStars * bandTight * (1.0 - darkRift * 0.88) * 0.28;
-
-        // --- 3. Sculpted Emission & Reflection Nebulae (JWST / Hubble Observatory Palette) ---
-        // Region A: Carina / Orion-inspired ionized teal & deep rose-crimson emission nebula
-        vec3 nebADir = normalize(vec3(-0.48, 0.22, -0.85));
-        float maskA = smoothstep(0.54, 0.96, dot(d, nebADir));
-        float wispsA = fbm(d * 6.5 + warp * 1.1);
-        float ridgeA = ridgedFbm(d * 9.5 + warp * 0.8);
-        vec3 tealIon = vec3(0.045, 0.185, 0.27) * smoothstep(-0.08, 0.55, wispsA) * maskA;
-        vec3 roseHa  = vec3(0.25, 0.065, 0.13) * pow(ridgeA, 1.6) * smoothstep(0.05, 0.65, wispsA + 0.2) * maskA;
-        col += (tealIon + roseHa * 1.1) * (1.0 - darkRift * 0.62);
-
-        // Region B: Deep sapphire & violet-indigo reflection nebula cloud (opposite quadrant)
-        vec3 nebBDir = normalize(vec3(0.68, -0.18, -0.71));
-        float maskB = smoothstep(0.45, 0.95, dot(d, nebBDir));
-        float wispsB = fbm(d * 5.2 - warp * 0.95);
-        float ridgeB = ridgedFbm(d * 8.2 + warp * 0.7);
-        vec3 indigoVeil = vec3(0.11, 0.09, 0.28) * smoothstep(-0.15, 0.55, wispsB) * maskB;
-        vec3 azureGlow  = vec3(0.08, 0.22, 0.40) * pow(ridgeB, 1.8) * maskB;
-        col += indigoVeil + azureGlow * 0.85;
-
-        // Region C: Amber-copper & cyan Veil supernova remnant delicate shock filaments (upper sky)
-        vec3 nebCDir = normalize(vec3(0.18, 0.62, 0.76));
-        float maskC = smoothstep(0.58, 0.96, dot(d, nebCDir));
-        float shockC = pow(ridgedFbm(d * 11.0 + warp * 1.25), 2.6);
-        vec3 remAmber = vec3(0.34, 0.16, 0.08) * shockC * maskC;
-        vec3 remCyan  = vec3(0.08, 0.28, 0.36) * pow(ridgedFbm(d * 13.5 - warp), 2.8) * maskC;
-        col += (remAmber + remCyan) * 0.95;
-
-        // Region D: Soft dusty crimson-gold nursery glow along southern sky
-        vec3 nebDDir = normalize(vec3(-0.62, -0.45, 0.64));
-        float maskD = smoothstep(0.48, 0.94, dot(d, nebDDir));
-        float wispsD = smoothstep(-0.12, 0.58, fbm(d * 5.6 + warp));
-        col += vec3(0.22, 0.09, 0.15) * wispsD * maskD * 0.78;
-
-        // Gentle atmospheric breathing & deep-space vignette polish
-        float subtlePulse = 0.97 + 0.03 * sin(uTime * 0.15);
-        gl_FragColor = vec4(col * subtlePulse, 1.0);
+        vec3 texCol = texture2D(uMilkyMap, vec2(u, v)).rgb;
+        // Restrained exposure & gentle contrast curve keeps Sagittarius galactic core legible behind planets/labels
+        vec3 graded = pow(max(texCol, vec3(0.0)), vec3(uContrast)) * uExposure;
+        vec3 col = max(bg, graded);
+        gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
