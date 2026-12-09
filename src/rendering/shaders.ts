@@ -1152,7 +1152,8 @@ export function createGravityWellMaterial(): THREE.ShaderMaterial {
 }
 
 /**
- * Multi-spectral starfield shader with realistic airy-disk PSF glow and gentle scintillation.
+ * Multi-spectral starfield shader with realistic airy-disk PSF glow, gentle scintillation,
+ * and delicate 4-point observatory diffraction spikes on the brightest landmark stars.
  */
 export function createStarfieldMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -1172,38 +1173,55 @@ export function createStarfieldMaterial(): THREE.ShaderMaterial {
 
       varying vec3 vColor;
       varying float vTwinkle;
+      varying float vBright;
 
       void main() {
         vColor = aColor;
-        vTwinkle = 0.84 + 0.16 * sin(uTime * 1.4 + aPhase);
+        vTwinkle = 0.85 + 0.15 * sin(uTime * 1.35 + aPhase);
+        vBright = smoothstep(3.8, 7.8, aSize);
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * uPixelRatio * (340.0 / max(120.0, -mvPosition.z));
-        gl_PointSize = clamp(gl_PointSize, 1.1, 14.0);
+        gl_PointSize = aSize * uPixelRatio * (380.0 / max(110.0, -mvPosition.z));
+        gl_PointSize = clamp(gl_PointSize, 1.0, 28.0);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying float vTwinkle;
+      varying float vBright;
 
       void main() {
         vec2 uv = gl_PointCoord - 0.5;
         float d = length(uv) * 2.0;
         if (d > 1.0) discard;
-        float core = exp(-d * d * 7.5);
-        float halo = exp(-d * d * 2.2) * 0.32;
-        float intensity = (core + halo) * vTwinkle;
-        gl_FragColor = vec4(vColor * intensity * 1.35, intensity);
+        float core = exp(-d * d * 9.0);
+        float halo = exp(-d * d * 2.5) * 0.34;
+
+        // Crisp 4-point JWST/Hubble telescope diffraction spikes on brightest landmark stars
+        float sx = exp(-abs(uv.y) * 32.0) * exp(-abs(uv.x) * 3.2);
+        float sy = exp(-abs(uv.x) * 32.0) * exp(-abs(uv.y) * 3.2);
+        float spikes = (sx + sy) * 0.72 * vBright;
+
+        float intensity = (core + halo + spikes) * vTwinkle;
+        gl_FragColor = vec4(vColor * intensity * 1.48, clamp(intensity, 0.0, 1.0));
       }
     `,
   });
 }
 
 /**
- * Procedural Milky Way galactic plane backdrop sphere shader tilted at real 60.2° to ecliptic.
+ * Rich Deep-Cosmos Celestial Sky Dome Shader:
+ * - Sculpted Milky Way galactic band (tilted 60.2 deg) with golden Sagittarius core
+ *   and high-contrast dark molecular dust rifts
+ * - Painterly H-II rose-crimson & ionized O-III teal emission nebulae, sapphire reflection
+ *   veils, and delicate supernova remnant filaments
+ * - Subtle unresolved background star-cloud micro-sparkle for true cosmic scale
  */
 export function createMilkyWayMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
     side: THREE.BackSide,
     depthWrite: false,
     transparent: false,
@@ -1215,34 +1233,366 @@ export function createMilkyWayMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uTime;
       varying vec3 vDir;
       ${SIMPLEX_NOISE_3D_GLSL}
 
+      float ridgedFbm(vec3 p) {
+        float val = 0.0;
+        float amp = 0.55;
+        for (int i = 0; i < 4; i++) {
+          float n = 1.0 - abs(snoise(p));
+          val += amp * n * n;
+          p *= 2.12;
+          amp *= 0.48;
+        }
+        return val;
+      }
+
       void main() {
+        vec3 d = normalize(vDir);
+
+        // Rotate into galactic coordinates (inclined 60.2 deg to ecliptic, rotated so rich nebula/core frame nicely in default overview)
         float inc = 1.0507;
-        float c = cos(inc), s = sin(inc);
+        float ci = cos(inc), si = sin(inc);
         vec3 g = vec3(
-          vDir.x,
-          vDir.y * c - vDir.z * s,
-          vDir.y * s + vDir.z * c
+          d.x,
+          d.y * ci - d.z * si,
+          d.y * si + d.z * ci
         );
 
-        float band = exp(-pow(g.y * 5.2, 2.0));
-        float wideBand = exp(-pow(g.y * 2.1, 2.0));
+        // --- 1. Deep abyssal space gradient (never flat black: subtle cold cosmic dust veil) ---
+        float voidFlow = fbm(d * 2.1 + vec3(0.4, -0.7, 1.1)) * 0.5 + 0.5;
+        vec3 col = mix(vec3(0.005, 0.008, 0.017), vec3(0.014, 0.020, 0.042), voidFlow);
 
-        float clouds = fbm(g * 3.8 + vec3(1.2, 0.0, -0.8));
-        float fineDust = fbm(g * 9.5 - vec3(2.4, 1.1, 3.0));
-        float rift = smoothstep(-0.18, 0.25, fineDust) * exp(-pow(g.y * 14.0, 2.0));
+        // --- 2. Sculpted Milky Way Galactic Plane & Dark Molecular Dust Rift ---
+        float lat = g.y;
+        float bandTight = exp(-pow(lat * 6.2, 2.0));
+        float bandWide  = exp(-pow(lat * 2.35, 2.0));
 
-        float coreDir = max(0.0, dot(normalize(vec3(g.x, 0.0, g.z)), normalize(vec3(0.7, 0.0, -0.7))));
-        float coreGlow = pow(coreDir, 3.2) * exp(-pow(g.y * 3.8, 2.0));
+        vec3 warp = vec3(
+          fbm(g * 3.0 + vec3(1.2, 0.0, -0.8)),
+          fbm(g * 3.0 + vec3(-2.1, 1.4, 0.6)),
+          fbm(g * 3.0 + vec3(0.5, -1.7, 2.2))
+        );
+        float starClouds = clamp(fbm(g * 4.2 + warp * 0.85) * 0.65 + 0.55, 0.0, 1.25);
+        float filaments  = ridgedFbm(g * 5.8 + warp * 0.65);
 
-        vec3 spaceBg = vec3(0.008, 0.011, 0.022);
-        vec3 milkyCool = vec3(0.075, 0.098, 0.165) * wideBand * (0.45 + 0.55 * clamp(clouds + 0.5, 0.0, 1.0));
-        vec3 milkyWarm = vec3(0.18, 0.13, 0.095) * (band * 0.45 + coreGlow * 0.85) * clamp(clouds + 0.6, 0.0, 1.2);
+        // High-contrast dark Barnard dust lanes carving dramatically across the bright galactic equator
+        float dustNoise = fbm(g * 8.5 + warp * 1.15 - vec3(2.4, 0.8, 3.0));
+        float fineDust  = ridgedFbm(g * 14.0 + warp * 0.7);
+        float darkRift  = smoothstep(-0.14, 0.34, dustNoise + fineDust * 0.28) * exp(-pow((lat + warp.y * 0.06) * 11.5, 2.0));
 
-        vec3 col = spaceBg + (milkyCool + milkyWarm) * (1.0 - rift * 0.68);
-        gl_FragColor = vec4(col, 1.0);
+        // Luminous warm Sagittarius Galactic Core (angled to appear in the dramatic rear-left/back vista)
+        vec3 coreAxis = normalize(vec3(-0.35, 0.0, -0.93));
+        float coreAlign = max(0.0, dot(normalize(vec3(g.x, 0.0, g.z)), coreAxis));
+        float coreBulge = pow(coreAlign, 3.0) * exp(-pow(lat * 3.6, 2.0));
+
+        vec3 milkySapphire = vec3(0.052, 0.082, 0.172) * bandWide * starClouds;
+        vec3 milkyGold     = vec3(0.22, 0.152, 0.098) * (bandTight * 0.46 + coreBulge * 0.96) * (0.55 + 0.55 * starClouds);
+        vec3 milkyFilament = vec3(0.11, 0.15, 0.24) * bandTight * pow(filaments, 1.8) * 0.56;
+
+        col += (milkySapphire + milkyGold + milkyFilament) * (1.0 - darkRift * 0.86);
+
+        // Subtle unresolved galactic star-dust micro-shimmer along the Milky Way
+        float microStars = smoothstep(0.66, 0.94, snoise(g * 115.0));
+        col += vec3(0.55, 0.64, 0.82) * microStars * bandTight * (1.0 - darkRift * 0.88) * 0.28;
+
+        // --- 3. Sculpted Emission & Reflection Nebulae (JWST / Hubble Observatory Palette) ---
+        // Region A: Carina / Orion-inspired ionized teal & deep rose-crimson emission nebula
+        vec3 nebADir = normalize(vec3(-0.48, 0.22, -0.85));
+        float maskA = smoothstep(0.54, 0.96, dot(d, nebADir));
+        float wispsA = fbm(d * 6.5 + warp * 1.1);
+        float ridgeA = ridgedFbm(d * 9.5 + warp * 0.8);
+        vec3 tealIon = vec3(0.045, 0.185, 0.27) * smoothstep(-0.08, 0.55, wispsA) * maskA;
+        vec3 roseHa  = vec3(0.25, 0.065, 0.13) * pow(ridgeA, 1.6) * smoothstep(0.05, 0.65, wispsA + 0.2) * maskA;
+        col += (tealIon + roseHa * 1.1) * (1.0 - darkRift * 0.62);
+
+        // Region B: Deep sapphire & violet-indigo reflection nebula cloud (opposite quadrant)
+        vec3 nebBDir = normalize(vec3(0.68, -0.18, -0.71));
+        float maskB = smoothstep(0.45, 0.95, dot(d, nebBDir));
+        float wispsB = fbm(d * 5.2 - warp * 0.95);
+        float ridgeB = ridgedFbm(d * 8.2 + warp * 0.7);
+        vec3 indigoVeil = vec3(0.11, 0.09, 0.28) * smoothstep(-0.15, 0.55, wispsB) * maskB;
+        vec3 azureGlow  = vec3(0.08, 0.22, 0.40) * pow(ridgeB, 1.8) * maskB;
+        col += indigoVeil + azureGlow * 0.85;
+
+        // Region C: Amber-copper & cyan Veil supernova remnant delicate shock filaments (upper sky)
+        vec3 nebCDir = normalize(vec3(0.18, 0.62, 0.76));
+        float maskC = smoothstep(0.58, 0.96, dot(d, nebCDir));
+        float shockC = pow(ridgedFbm(d * 11.0 + warp * 1.25), 2.6);
+        vec3 remAmber = vec3(0.34, 0.16, 0.08) * shockC * maskC;
+        vec3 remCyan  = vec3(0.08, 0.28, 0.36) * pow(ridgedFbm(d * 13.5 - warp), 2.8) * maskC;
+        col += (remAmber + remCyan) * 0.95;
+
+        // Region D: Soft dusty crimson-gold nursery glow along southern sky
+        vec3 nebDDir = normalize(vec3(-0.62, -0.45, 0.64));
+        float maskD = smoothstep(0.48, 0.94, dot(d, nebDDir));
+        float wispsD = smoothstep(-0.12, 0.58, fbm(d * 5.6 + warp));
+        col += vec3(0.22, 0.09, 0.15) * wispsD * maskD * 0.78;
+
+        // Gentle atmospheric breathing & deep-space vignette polish
+        float subtlePulse = 0.97 + 0.03 * sin(uTime * 0.15);
+        gl_FragColor = vec4(col * subtlePulse, 1.0);
+      }
+    `,
+  });
+}
+
+/**
+ * Procedural Distant Spiral / Lenticular Galaxy Shader (Andromeda, Whirlpool, Sombrero styles).
+ * Renders tilted multi-arm logarithmic spiral structure with warm golden bulge, sapphire arms,
+ * rose star-forming knots, dark spiral dust lanes, and zero-edge circular falloff.
+ */
+export function createDistantGalaxyMaterial(options: {
+  coreColorHex: string;
+  armColorHex: string;
+  knotColorHex?: string;
+  armCount?: number;
+  twist?: number;
+  opacity?: number;
+  edgeOnDust?: boolean;
+}): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uCoreColor: { value: new THREE.Color(options.coreColorHex) },
+      uArmColor: { value: new THREE.Color(options.armColorHex) },
+      uKnotColor: { value: new THREE.Color(options.knotColorHex ?? '#e06c9f') },
+      uArmCount: { value: options.armCount ?? 2.0 },
+      uTwist: { value: options.twist ?? 5.4 },
+      uOpacity: { value: options.opacity ?? 0.85 },
+      uEdgeOnDust: { value: options.edgeOnDust ? 1.0 : 0.0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uCoreColor;
+      uniform vec3 uArmColor;
+      uniform vec3 uKnotColor;
+      uniform float uArmCount;
+      uniform float uTwist;
+      uniform float uOpacity;
+      uniform float uEdgeOnDust;
+
+      varying vec2 vUv;
+      ${SIMPLEX_NOISE_3D_GLSL}
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        float angle = atan(p.y, p.x);
+        float slowSpin = uTime * 0.008;
+
+        // Warm glowing galactic bulge core
+        float bulge = exp(-r * r * 14.0) * 1.15 + exp(-r * 4.2) * 0.42;
+
+        // Logarithmic spiral arm phase
+        float logR = log(max(r, 0.025));
+        float spiralPhase = angle * uArmCount - logR * uTwist - slowSpin;
+        float armWave = pow(0.5 + 0.5 * cos(spiralPhase), 2.4);
+        float secondaryArm = pow(0.5 + 0.5 * cos(spiralPhase + 3.14159), 4.0) * 0.35;
+
+        // Organic cloudy star-cluster texture along spiral arms
+        float n1 = fbm(vec3(p * 4.8, 1.3)) * 0.5 + 0.5;
+        float n2 = snoise(vec3(p * 14.0, 2.7)) * 0.5 + 0.5;
+        float radialDisk = smoothstep(1.0, 0.14, r) * smoothstep(0.03, 0.22, r);
+        float arms = (armWave + secondaryArm) * radialDisk * (0.42 + 0.78 * n1);
+
+        // Dark dust lane carving the trailing inner edge of spiral arms (or equatorial belt for edge-on)
+        float dust = pow(0.5 + 0.5 * cos(spiralPhase - 0.55), 3.2) * radialDisk * smoothstep(0.35, 0.75, n1);
+        float eqDust = uEdgeOnDust * exp(-pow(p.y * 16.0, 2.0)) * smoothstep(0.95, 0.15, abs(p.x)) * 0.78;
+
+        // Faint rose H-II star-forming knots sparkling along outer spiral ridges
+        float knots = smoothstep(0.68, 0.92, n2) * armWave * radialDisk * 0.55;
+
+        vec3 col = uCoreColor * bulge + uArmColor * arms * 0.95 + uKnotColor * knots;
+        col *= (1.0 - dust * 0.45) * (1.0 - eqDust);
+
+        float edgeFade = smoothstep(1.0, 0.45, r);
+        float alpha = clamp((bulge * 0.85 + arms * 0.75 + knots * 0.4) * edgeFade * uOpacity, 0.0, 1.0);
+        if (alpha < 0.004) discard;
+
+        gl_FragColor = vec4(col * alpha * 1.15, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Distant Enigmatic Supermassive Black Hole Shader (Interstellar Gargantua / M87* aesthetic):
+ * - Jet-black circular event horizon shadow swallowing starlight behind it (NormalBlending)
+ * - Incandescent razor-thin photon ring & gravitationally lensed upper/lower halo arcs
+ * - Relativistic Doppler-beamed swirling accretion disk (approaching side brighter ivory-gold,
+ *   receding side deeper ember-crimson) + delicate ionized polar jets
+ */
+export function createDistantBlackHoleMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
+      ${SIMPLEX_NOISE_3D_GLSL}
+
+      void main() {
+        // Slightly tilt black hole coordinates by 18 degrees for dramatic astronomical composition
+        vec2 pRaw = (vUv - 0.5) * 2.0;
+        float ca = cos(0.32), sa = sin(0.32);
+        vec2 p = vec2(pRaw.x * ca - pRaw.y * sa, pRaw.x * sa + pRaw.y * ca);
+
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        float rShadow = 0.21;
+        float angle = atan(p.y, p.x);
+
+        // 1. Jet-black Event Horizon Shadow (occludes Milky Way & stars behind it!)
+        float shadowMask = 1.0 - smoothstep(rShadow * 0.94, rShadow * 1.06, r);
+
+        // 2. Razor-thin Einstein Photon Ring right around the shadow rim
+        float photonRing = exp(-pow((r - rShadow * 1.09) / 0.018, 2.0));
+
+        // 3. Gravitationally Lensed Upper & Lower Halo Arcs (warped far side of the accretion disk!)
+        float lensedBand = exp(-pow((r - rShadow * 1.32) / 0.095, 2.0)) * smoothstep(0.05, 0.42, abs(p.y) / max(r, 0.001));
+        float lensedFlow = fbm(vec3(angle * 2.2 - uTime * 0.28, r * 12.0, 0.7)) * 0.5 + 0.5;
+        float lensedGlow = lensedBand * (0.45 + 0.75 * lensedFlow);
+
+        // 4. Relativistic Equatorial Accretion Disk (foreshortened elliptical plane crossing in front!)
+        vec2 diskCoord = vec2(p.x, p.y * 5.2);
+        float rDisk = length(diskCoord);
+        float diskRing = smoothstep(rShadow * 0.92, rShadow * 1.25, rDisk) * exp(-pow(max(0.0, rDisk - rShadow * 1.22) / 0.34, 1.55));
+        float diskAngle = atan(diskCoord.y, diskCoord.x);
+        float swirl = fbm(vec3(cos(diskAngle) * 3.5 + rDisk * 6.0 - uTime * 0.35, sin(diskAngle) * 3.5, rDisk * 9.0)) * 0.5 + 0.5;
+        float fineRings = 0.65 + 0.35 * sin(rDisk * 42.0 - uTime * 1.4 + swirl * 3.0);
+        float diskIntensity = diskRing * (0.4 + 0.8 * swirl) * fineRings;
+
+        // Relativistic Doppler beaming: left approaching side brighter warm ivory-gold, right receding side deep crimson-amber
+        float doppler = clamp(0.68 - p.x * 0.78, 0.22, 1.45);
+        vec3 colHot  = vec3(1.18, 0.86, 0.52);
+        vec3 colWarm = vec3(0.95, 0.44, 0.16);
+        vec3 colCool = vec3(0.52, 0.14, 0.10);
+
+        vec3 diskCol = mix(colCool, colWarm, smoothstep(0.25, 0.85, doppler));
+        diskCol = mix(diskCol, colHot, smoothstep(0.75, 1.35, doppler));
+
+        // 5. Ultra-delicate relativistic ionized polar jets (M87* style mystery)
+        float jetWidth = 0.032 + abs(p.y) * 0.075;
+        float jetCore = exp(-pow(p.x / jetWidth, 2.0)) * smoothstep(rShadow * 0.95, rShadow * 1.6, abs(p.y)) * exp(-abs(p.y) * 2.6);
+        float jetNoise = 0.6 + 0.4 * snoise(vec3(p.x * 16.0, p.y * 9.0 - sign(p.y) * uTime * 0.6, 1.1));
+        vec3 jetCol = vec3(0.32, 0.58, 0.95) * jetCore * jetNoise * 0.42;
+
+        // 6. Outer faint gravitational dust halo
+        float outerAura = exp(-r * r * 5.2) * (1.0 - shadowMask) * 0.18;
+        vec3 auraCol = vec3(0.45, 0.24, 0.18) * outerAura;
+
+        // Combine emission (front disk passes over shadow, lensed halo sits outside shadow)
+        float frontDiskMask = smoothstep(-0.08, 0.06, -p.y + 0.04) * diskIntensity;
+        float glowStrength = photonRing * 1.05 + lensedGlow * 0.62 * doppler + diskIntensity * 0.95 * doppler;
+
+        vec3 emitCol =
+          diskCol * (diskIntensity * 0.92 + lensedGlow * 0.56) * doppler +
+          vec3(1.25, 0.88, 0.55) * photonRing * 0.85 +
+          jetCol +
+          auraCol;
+
+        // Shadow dominates inside event horizon except where front accretion disk crosses in front
+        float darkAlpha = shadowMask * (1.0 - clamp(frontDiskMask * 1.2, 0.0, 0.92));
+        float glowAlpha = clamp(glowStrength * 0.65 + jetCore * 0.22 + outerAura, 0.0, 0.95);
+        float edgeFade = smoothstep(1.0, 0.72, r);
+
+        float finalA = clamp((darkAlpha + glowAlpha * (1.0 - darkAlpha)) * edgeFade, 0.0, 0.98);
+        vec3 finalCol = mix(emitCol, vec3(0.002, 0.002, 0.004), darkAlpha / max(finalA, 0.001));
+
+        if (finalA < 0.004) discard;
+        gl_FragColor = vec4(finalCol, finalA);
+      }
+    `,
+  });
+}
+
+/**
+ * 3D Volumetric Parallax Deep-Space Nebula Veil Card Shader.
+ * Placed at staggered distances around the Solar System to create genuine 3D spatial depth
+ * and parallax as the camera orbits.
+ */
+export function createNebulaCloudMaterial(
+  colorPrimaryHex: string,
+  colorSecondaryHex: string,
+  opacity = 0.24,
+  seed = 1.0
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColorA: { value: new THREE.Color(colorPrimaryHex) },
+      uColorB: { value: new THREE.Color(colorSecondaryHex) },
+      uOpacity: { value: opacity },
+      uSeed: { value: seed },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uColorA;
+      uniform vec3 uColorB;
+      uniform float uOpacity;
+      uniform float uSeed;
+      varying vec2 vUv;
+      ${SIMPLEX_NOISE_3D_GLSL}
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        float t = uTime * 0.015;
+        vec3 q = vec3(p * 2.2 + vec2(uSeed * 3.1, -uSeed * 1.7), uSeed + t);
+        float warp = fbm(q);
+        float cloud = fbm(q * 1.65 + vec3(warp * 1.3, -warp * 1.1, t * 0.5));
+        float detail = 1.0 - abs(snoise(q * 3.4 + vec3(warp)));
+
+        float mask = smoothstep(1.0, 0.18, r);
+        float density = smoothstep(-0.12, 0.58, cloud) * mask * (0.65 + 0.35 * detail);
+
+        vec3 col = mix(uColorA, uColorB, smoothstep(-0.2, 0.5, warp + detail * 0.35));
+        float alpha = density * uOpacity;
+        if (alpha < 0.003) discard;
+
+        gl_FragColor = vec4(col * alpha * 1.25, alpha);
       }
     `,
   });

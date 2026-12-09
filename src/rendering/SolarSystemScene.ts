@@ -13,10 +13,13 @@ import {
   createAtmosphereMaterial,
   createAuroraMaterial,
   createCloudLayerMaterial,
+  createDistantBlackHoleMaterial,
+  createDistantGalaxyMaterial,
   createEarthMaterial,
   createGravityWellGeometry,
   createGravityWellMaterial,
   createMilkyWayMaterial,
+  createNebulaCloudMaterial,
   createParticleStreamMaterial,
   createPlanetaryRingMaterial,
   createRingParticlesMaterial,
@@ -139,6 +142,8 @@ export class SolarSystemScene {
   private visuals = new Map<string, BodyVisual>();
   private sunLight: THREE.PointLight;
   private starMaterial: THREE.ShaderMaterial;
+  private milkyWayMat: THREE.ShaderMaterial;
+  private cosmosShaderMats: THREE.ShaderMaterial[] = [];
   private gravityWellMesh: THREE.Mesh;
   private gravityWellMat: THREE.ShaderMaterial;
   private eclipticGridGroup: THREE.Group;
@@ -239,21 +244,24 @@ export class SolarSystemScene {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
 
-    // Lighting: True solar point light (decay = 0 so outer ice giants remain properly lit) + faint galactic ambient
-    this.sunLight = new THREE.PointLight(0xfff5e4, 2.75, 0, 0);
+    // Lighting: True solar point light (decay = 0 so outer ice giants remain properly lit) + subtle deep-cosmos fill
+    this.sunLight = new THREE.PointLight(0xfff5e4, 2.78, 0, 0);
     this.scene.add(this.sunLight);
-    const ambient = new THREE.AmbientLight(0x283552, 0.32);
+    const ambient = new THREE.AmbientLight(0x263558, 0.35);
     this.scene.add(ambient);
 
-    // Deep-space backdrop: Milky Way + 11,000 multi-spectral stars
+    // Deep-space backdrop: Sculpted Milky Way & Nebula Dome + Distant Galaxies + Supermassive Black Hole + 16,500 Parallax Stars
+    this.milkyWayMat = createMilkyWayMaterial();
     const milkyMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(7200, 48, 32),
-      createMilkyWayMaterial()
+      new THREE.SphereGeometry(8600, 56, 36),
+      this.milkyWayMat
     );
+    milkyMesh.renderOrder = -5;
     this.scene.add(milkyMesh);
 
     this.starMaterial = createStarfieldMaterial();
     this.buildStarfield();
+    this.buildDeepCosmos();
 
     // Spacetime curvature gravity well mesh (high-density polar-curved relativistic fabric)
     this.gravityWellMat = createGravityWellMaterial();
@@ -294,7 +302,7 @@ export class SolarSystemScene {
   }
 
   private buildStarfield(): void {
-    const count = 11500;
+    const count = 16500;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
@@ -302,17 +310,25 @@ export class SolarSystemScene {
 
     // Real Harvard spectral class RGB palette (O, B, A, F, G, K, M)
     const spectralPalette = [
-      new THREE.Color('#9bb2ff'), // O/B blue-white
-      new THREE.Color('#cad7ff'), // A white-blue
-      new THREE.Color('#f8f7ff'), // F pure white
-      new THREE.Color('#fff4ea'), // G solar warm white
-      new THREE.Color('#ffd2a1'), // K golden orange
-      new THREE.Color('#ffcc99'), // M soft amber-red
+      new THREE.Color('#8fb2ff'), // O/B sapphire blue-white
+      new THREE.Color('#c8d9ff'), // A ice white-blue
+      new THREE.Color('#f7f8ff'), // F pure starlight white
+      new THREE.Color('#fff2e0'), // G solar warm white
+      new THREE.Color('#ffcf99'), // K golden amber
+      new THREE.Color('#ffb58a'), // M soft ember orange-red
     ];
 
     const galInc = 60.2 * DEG2RAD;
     const cosI = Math.cos(galInc);
     const sinI = Math.sin(galInc);
+
+    // 4 deep-space star clusters (Pleiades sapphire, Omega Centauri gold, Jewel Box, Perseus)
+    const clusters = [
+      { dir: new THREE.Vector3(-0.62, 0.34, -0.71).normalize(), spread: 0.055, color: new THREE.Color('#a6ccff'), dist: 3600 },
+      { dir: new THREE.Vector3(0.55, -0.28, -0.78).normalize(), spread: 0.042, color: new THREE.Color('#ffe0ad'), dist: 4200 },
+      { dir: new THREE.Vector3(0.32, 0.58, 0.75).normalize(), spread: 0.05, color: new THREE.Color('#b8e4ff'), dist: 4800 },
+      { dir: new THREE.Vector3(-0.48, -0.52, 0.70).normalize(), spread: 0.048, color: new THREE.Color('#ffd0a6'), dist: 4500 },
+    ];
 
     let seed = 987654321;
     const rand = () => {
@@ -320,49 +336,82 @@ export class SolarSystemScene {
       return seed / 4294967296;
     };
 
-    for (let i = 0; i < count; i++) {
-      // 42% concentrated gently along the Milky Way plane, 58% isotropic sky
-      const inBand = i < count * 0.42;
-      const theta = rand() * TWO_PI;
-      let gx: number, gy: number, gz: number;
+    const clusterCount = 1200;
 
-      if (inBand) {
-        const gauss = (rand() + rand() + rand() - 1.5) * 0.24;
-        const lat = THREE.MathUtils.clamp(gauss, -Math.PI / 2, Math.PI / 2);
-        const c = Math.cos(lat);
-        gx = c * Math.cos(theta);
-        gy = Math.sin(lat);
-        gz = c * Math.sin(theta);
+    for (let i = 0; i < count; i++) {
+      let ex: number, ey: number, ez: number;
+      let dist: number;
+      let col: THREE.Color;
+      let size: number;
+
+      if (i < clusterCount) {
+        // Dense globular & open star clusters for jewel-like spatial landmarks
+        const cl = clusters[i % clusters.length];
+        const gaussX = (rand() + rand() + rand() - 1.5) * cl.spread;
+        const gaussY = (rand() + rand() + rand() - 1.5) * cl.spread;
+        const gaussZ = (rand() + rand() + rand() - 1.5) * cl.spread;
+        const vx = cl.dir.x + gaussX;
+        const vy = cl.dir.y + gaussY;
+        const vz = cl.dir.z + gaussZ;
+        const invLen = 1 / Math.hypot(vx, vy, vz);
+        ex = vx * invLen;
+        ey = vy * invLen;
+        ez = vz * invLen;
+        dist = cl.dist + (rand() - 0.5) * 450;
+        col = cl.color;
+        size = rand() > 0.92 ? 4.4 + rand() * 3.2 : 1.3 + Math.pow(rand(), 1.9) * 2.4;
       } else {
-        const u = rand() * 2 - 1;
-        const s = Math.sqrt(1 - u * u);
-        gx = s * Math.cos(theta);
-        gy = u;
-        gz = s * Math.sin(theta);
+        // 46% concentrated along the Milky Way plane, 54% isotropic deep cosmos
+        const inBand = i < clusterCount + (count - clusterCount) * 0.46;
+        const theta = rand() * TWO_PI;
+        let gx: number, gy: number, gz: number;
+
+        if (inBand) {
+          const gauss = (rand() + rand() + rand() - 1.5) * 0.22;
+          const lat = THREE.MathUtils.clamp(gauss, -Math.PI / 2, Math.PI / 2);
+          const c = Math.cos(lat);
+          gx = c * Math.cos(theta);
+          gy = Math.sin(lat);
+          gz = c * Math.sin(theta);
+        } else {
+          const u = rand() * 2 - 1;
+          const s = Math.sqrt(1 - u * u);
+          gx = s * Math.cos(theta);
+          gy = u;
+          gz = s * Math.sin(theta);
+        }
+
+        // Rotate galactic coords into ecliptic frame
+        ex = gx;
+        ey = gy * cosI + gz * sinI;
+        ez = -gy * sinI + gz * cosI;
+
+        // Wide radial parallax shells (1,700 -> 7,400 units) for palpable 3D depth when orbiting!
+        dist = 1750 + Math.pow(rand(), 0.72) * 5650;
+
+        // Realistic stellar luminosity distribution (top ~0.8% trigger subtle 4-point diffraction spikes)
+        const magRoll = rand();
+        size =
+          magRoll > 0.992
+            ? 6.5 + rand() * 4.5
+            : magRoll > 0.94
+              ? 3.4 + rand() * 2.4
+              : 1.05 + Math.pow(rand(), 2.3) * 2.3;
+
+        const cIdx = Math.min(
+          spectralPalette.length - 1,
+          Math.floor(Math.pow(rand(), 1.32) * spectralPalette.length)
+        );
+        col = spectralPalette[cIdx];
       }
 
-      // Rotate galactic coords into ecliptic frame
-      const ex = gx;
-      const ey = gy * cosI + gz * sinI;
-      const ez = -gy * sinI + gz * cosI;
-
-      const dist = 4600 + rand() * 1900;
       positions[i * 3] = ex * dist;
       positions[i * 3 + 1] = ey * dist;
       positions[i * 3 + 2] = ez * dist;
-
-      // Realistic stellar luminosity distribution (many faint, few brilliant stars)
-      const magRoll = rand();
-      const size = magRoll > 0.992 ? 6.8 + rand() * 3.8 : magRoll > 0.94 ? 3.5 + rand() * 2.2 : 1.2 + Math.pow(rand(), 2.4) * 2.2;
       sizes[i] = size;
       phases[i] = rand() * TWO_PI;
 
-      const cIdx = Math.min(
-        spectralPalette.length - 1,
-        Math.floor(Math.pow(rand(), 1.35) * spectralPalette.length)
-      );
-      const col = spectralPalette[cIdx];
-      const brightness = 0.55 + Math.pow(rand(), 1.8) * 0.45;
+      const brightness = 0.48 + Math.pow(rand(), 1.65) * 0.52;
       colors[i * 3] = col.r * brightness;
       colors[i * 3 + 1] = col.g * brightness;
       colors[i * 3 + 2] = col.b * brightness;
@@ -376,7 +425,111 @@ export class SolarSystemScene {
 
     const stars = new THREE.Points(geo, this.starMaterial);
     stars.frustumCulled = false;
+    stars.renderOrder = -4;
     this.scene.add(stars);
+  }
+
+  /**
+   * Populate the deep cosmos beyond the Solar System with distant spiral/lenticular galaxies,
+   * an enigmatic Gargantua-style distant supermassive black hole, and staggered 3D parallax
+   * nebula dust veils for cosmic spatial scale and mystery.
+   */
+  private buildDeepCosmos(): void {
+    const cosmosGroup = new THREE.Group();
+    const planeGeo = new THREE.PlaneGeometry(1, 1);
+
+    // 1. Distant Supermassive Black Hole (Gargantua / M87* style, framed in upper-right deep sky on default vista)
+    const bhMat = createDistantBlackHoleMaterial();
+    this.cosmosShaderMats.push(bhMat);
+    const bhMesh = new THREE.Mesh(planeGeo, bhMat);
+    bhMesh.position.set(1080, -490, -3150);
+    bhMesh.scale.set(580, 580, 1);
+    bhMesh.lookAt(0, 0, 0);
+    bhMesh.renderOrder = -2;
+    cosmosGroup.add(bhMesh);
+
+    // 2. Distant Spiral & Edge-On Galaxies across the 360-degree deep cosmos
+    const galaxies = [
+      // Grand Andromeda-style spiral framing the upper-left deep vista on load
+      {
+        pos: new THREE.Vector3(-1140, -460, -3120),
+        scale: new THREE.Vector2(880, 410),
+        roll: 0.42,
+        opts: { coreColorHex: '#ffe3b5', armColorHex: '#6ca4f5', knotColorHex: '#d96494', armCount: 2, twist: 5.8, opacity: 0.78 },
+      },
+      // Sombrero-style edge-on golden galaxy with dark equatorial dust lane
+      {
+        pos: new THREE.Vector3(-2550, -480, 2050),
+        scale: new THREE.Vector2(1040, 260),
+        roll: -0.28,
+        opts: { coreColorHex: '#ffdca4', armColorHex: '#a8b8d8', knotColorHex: '#e69870', armCount: 2, twist: 3.5, opacity: 0.72, edgeOnDust: true },
+      },
+      // Whirlpool-style luminous cyan-sapphire spiral in rear-right sky
+      {
+        pos: new THREE.Vector3(2450, -360, 2250),
+        scale: new THREE.Vector2(780, 620),
+        roll: 0.65,
+        opts: { coreColorHex: '#fff0cc', armColorHex: '#5cc2f2', knotColorHex: '#e06ca8', armCount: 2, twist: 6.4, opacity: 0.74 },
+      },
+      // Pinwheel 4-arm indigo-violet spiral overhead
+      {
+        pos: new THREE.Vector3(460, 2150, 2450),
+        scale: new THREE.Vector2(820, 640),
+        roll: -0.55,
+        opts: { coreColorHex: '#ffe6c4', armColorHex: '#7d8cf5', knotColorHex: '#d474b8', armCount: 4, twist: 4.8, opacity: 0.65 },
+      },
+      // Faint distant amber-rose barred spiral far in the lower-left deep field
+      {
+        pos: new THREE.Vector3(-2100, -1180, -2450),
+        scale: new THREE.Vector2(620, 340),
+        roll: 0.88,
+        opts: { coreColorHex: '#ffcf98', armColorHex: '#9486d4', knotColorHex: '#d96888', armCount: 2, twist: 5.0, opacity: 0.56 },
+      },
+    ];
+
+    for (const g of galaxies) {
+      const mat = createDistantGalaxyMaterial(g.opts);
+      this.cosmosShaderMats.push(mat);
+      const mesh = new THREE.Mesh(planeGeo, mat);
+      mesh.position.copy(g.pos);
+      mesh.scale.set(g.scale.x, g.scale.y, 1);
+      mesh.lookAt(0, 0, 0);
+      mesh.rotateZ(g.roll);
+      mesh.renderOrder = -3;
+      cosmosGroup.add(mesh);
+    }
+
+    // 3. Staggered 3D Volumetric Parallax Nebula Dust Veils (restrained opacity for mystery & strong planet contrast)
+    const nebulaClouds = [
+      // Abyssal teal & rose-plum nebula veil behind left-center overview
+      { pos: new THREE.Vector3(-1350, 180, -2550), size: 2150, colA: '#134e63', colB: '#6b2042', opacity: 0.11, seed: 1.4 },
+      // Deep sapphire & smoky violet veil behind right-lower overview
+      { pos: new THREE.Vector3(1050, -380, -2850), size: 2350, colA: '#182b66', colB: '#3f2268', opacity: 0.10, seed: 2.7 },
+      // Warm amber-copper & dusty crimson interstellar cloud on western flank
+      { pos: new THREE.Vector3(-2550, -120, -650), size: 2600, colA: '#662b1c', colB: '#481b3b', opacity: 0.15, seed: 4.1 },
+      // Ethereal cerulean & cyan reflection mist on eastern flank
+      { pos: new THREE.Vector3(2450, 420, -750), size: 2500, colA: '#123e5e', colB: '#284a88', opacity: 0.14, seed: 5.5 },
+      // Distant turquoise-gold supernova mist in rear southern sky
+      { pos: new THREE.Vector3(950, -980, 2250), size: 2700, colA: '#164d5c', colB: '#6e3a1f', opacity: 0.15, seed: 6.9 },
+      // Smokey midnight-indigo cosmic cirrus overhead
+      { pos: new THREE.Vector3(-680, 1750, 1450), size: 2900, colA: '#1a2759', colB: '#4a205c', opacity: 0.14, seed: 8.3 },
+      // Faint deep magenta-navy cloud in rear-left quadrant
+      { pos: new THREE.Vector3(-1850, 620, 2150), size: 2550, colA: '#3d1948', colB: '#183663', opacity: 0.15, seed: 9.6 },
+    ];
+
+    for (const nc of nebulaClouds) {
+      const mat = createNebulaCloudMaterial(nc.colA, nc.colB, nc.opacity, nc.seed);
+      this.cosmosShaderMats.push(mat);
+      const mesh = new THREE.Mesh(planeGeo, mat);
+      mesh.position.copy(nc.pos);
+      mesh.scale.set(nc.size, nc.size * 0.76, 1);
+      mesh.lookAt(0, 0, 0);
+      mesh.rotateZ(nc.seed * 0.65);
+      mesh.renderOrder = -4;
+      cosmosGroup.add(mesh);
+    }
+
+    this.scene.add(cosmosGroup);
   }
 
   private buildBelts(): void {
@@ -1453,7 +1606,11 @@ export class SolarSystemScene {
 
     // Update shader clocks
     this.starMaterial.uniforms.uTime.value = this.elapsedRealTime;
+    this.milkyWayMat.uniforms.uTime.value = this.elapsedRealTime;
     this.gravityWellMat.uniforms.uTime.value = this.elapsedRealTime;
+    for (const mat of this.cosmosShaderMats) {
+      if (mat.uniforms.uTime) mat.uniforms.uTime.value = this.elapsedRealTime;
+    }
 
     // Update all celestial positions, rotations, shaders, tails, trails, and vectors
     this.updateBodyTransforms(realDtSec);
