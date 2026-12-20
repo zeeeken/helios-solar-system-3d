@@ -5,6 +5,7 @@ import {
   SOLAR_MASS_KG,
   TWO_PI,
 } from './constants';
+import { EQUATOR_KM } from './rings';
 
 export type BodyCategory = 'star' | 'planet' | 'dwarf' | 'moon' | 'comet' | 'custom';
 
@@ -277,8 +278,8 @@ export const SOLAR_SYSTEM_CATALOG: CelestialBodySpec[] = [
     atmosphereColorHex: '#e8d4a0',
     atmosphereIntensity: 0.3,
     hasRings: true,
-    ringInnerRatio: 1.24,
-    ringOuterRatio: 2.38,
+    ringInnerRatio: 66900 / EQUATOR_KM.saturn,
+    ringOuterRatio: 140612 / EQUATOR_KM.saturn,
     elements: {
       a: 9.53667594,
       e: 0.05386179,
@@ -312,8 +313,8 @@ export const SOLAR_SYSTEM_CATALOG: CelestialBodySpec[] = [
     atmosphereColorHex: '#8ee6f2',
     atmosphereIntensity: 0.55,
     hasRings: true,
-    ringInnerRatio: 1.55,
-    ringOuterRatio: 1.95,
+    ringInnerRatio: 37850 / EQUATOR_KM.uranus,
+    ringOuterRatio: 51600 / EQUATOR_KM.uranus,
     elements: {
       a: 19.18916464,
       e: 0.04725744,

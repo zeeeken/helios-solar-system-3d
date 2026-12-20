@@ -2,45 +2,53 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-    <meta http-equiv="Pragma" content="no-cache" />
-    <meta http-equiv="Expires" content="0" />
-    <title>HELIOS · 3D 太阳系真实物理模拟系统</title>
-    <meta
-      name="description"
-      content="基于四阶 Yoshida 辛积分、NASA JPL J2000 星历与广义相对论 1PN 修正的高精度 3D 太阳系 N 体物理模拟系统。"
-    />
-    <meta name="theme-color" content="#02040a" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23050814'/%3E%3Ccircle cx='32' cy='32' r='12' fill='%23f5b963'/%3E%3Cellipse cx='32' cy='32' rx='24' ry='10' fill='none' stroke='%236bd5ff' stroke-width='2' transform='rotate(-24 32 32)'/%3E%3C/svg%3E"
-    />
+    <title>HELIOS · 太阳系观测站</title>
+    <meta name="description" content="穿过银河，探索太阳系。近观行星和卫星、飞越引力势井，在 N 体物理实验室发射自己的彗星。" />
+    <meta name="theme-color" content="#030610" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='32' fill='%23050814'/%3E%3Ccircle cx='32' cy='32' r='16' fill='%23f9d29a'/%3E%3Cellipse cx='32' cy='32' rx='28' ry='9' fill='none' stroke='%23ffdea6' stroke-width='2' transform='rotate(-30 32 32)'/%3E%3C/svg%3E" />
+    <style>
+      html,body{margin:0;background:#030610;color:#edf5ff}
+      [hidden]{display:none!important}
+      .loader{position:fixed;inset:0;z-index:50;display:grid;place-items:center;overflow:hidden;
+        font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:#030610}
+      .loader__title{text-align:center;font-size:clamp(32px,5.5vw,82px);font-weight:300;letter-spacing:.46em;padding-left:.46em}
+      .loader__sub{font-size:12px;letter-spacing:.22em;text-align:center;color:#c7d4ec;margin-top:20px}
+      #skip-intro{position:absolute;bottom:max(5%,20px);right:5%;padding:10px 16px;border-radius:24px;
+        color:#d8e2f0;background:#070d1b88;border:1px solid #ffffff35;cursor:pointer}
+    </style>
   </head>
   <body>
-    <div id="app">
-      <div id="canvas-root" aria-label="3D Solar System Canvas"></div>
-      <div id="label-layer" aria-hidden="false"></div>
-      <div id="hud-root"></div>
+    <main id="app" class="arriving">
+      <div id="canvas-root" aria-label="三维太阳系，拖动旋转，滚轮或双指缩放"></div>
+      <div id="label-layer" inert></div>
+      <div id="hud-root" inert></div>
       <div id="loader" class="loader">
-        <div class="loader__ring"></div>
-        <div class="loader__brand">HELIOS</div>
-        <div class="loader__sub" id="loader-status">正在求解开普勒方程与程序化行星地形…</div>
+        <canvas id="transit" aria-hidden="true"></canvas>
+        <div class="loader__lockup">
+          <div class="eclipse" aria-hidden="true"><i></i></div>
+          <div class="loader__title">HELIOS</div>
+          <div class="loader__sub" role="status" id="loader-status">正在展开星图</div>
+        </div>
+        <button id="skip-intro" type="button">跳过开场　›</button>
       </div>
-    </div>
+      <noscript>请启用 JavaScript 与 WebGL 2 后重新打开观测站。</noscript>
+    </main>
     <script>
+      const skip = document.getElementById('skip-intro');
+      skip.onclick = function () {
+        skip.dataset.skip = '1';
+        skip.textContent = '准备就绪后进入';
+      };
       window.setTimeout(function () {
         if (!window.__HELIOS__) {
-          var el = document.getElementById('loader-status');
-          if (el) {
-            el.innerHTML =
-              '资源加载超时或浏览器缓存过期 · <a href="?v=' +
-              Date.now() +
-              '" style="color:#f5b963;text-decoration:underline;">点击清除缓存重试</a>';
+          const el = document.getElementById('loader-status');
+          if (el && !el.querySelector('a')) {
+            el.innerHTML = '加载时间较长，<a href="?v=' + Date.now() + '">重新加载</a>';
           }
         }
-      }, 8000);
+      }, 15000);
     </script>
     <script type="module" src="/src/main.ts"></script>
   </body>

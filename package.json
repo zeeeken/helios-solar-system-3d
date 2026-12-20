@@ -7,13 +7,17 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "offline": "tsc --noEmit && node scripts/offline.mjs",
+    "test": "node --test scripts/physics.test.mjs",
+    "test:browser": "npm run build && node scripts/check-browser.mjs"
   },
   "dependencies": {
     "three": "^0.172.0"
   },
   "devDependencies": {
     "@types/three": "^0.172.0",
+    "playwright-core": "^1.62.1",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   }

@@ -1,93 +1,48 @@
 import {
-  HALLEY_2061_JD,
-  HALLEY_2061_JUMP_LEAD_DAYS,
-  J2000_JD,
-  dateToJulianDate,
-  formatJulianDate,
+  AU_IN_KM, C_KMS, HALLEY_2061_JD, HALLEY_2061_JUMP_LEAD_DAYS,
+  J2000_JD, dateToJulianDate, formatJulianDate, julianDateToDate,
 } from '../physics/constants';
-import { LaunchBodyConfig, SimulationBody, SolarSystemPhysics, SystemDiagnostics } from '../physics/integrator';
-import { CameraMode, SolarSystemScene } from '../rendering/SolarSystemScene';
-import { SCALE_MODE_META, ScaleMode } from '../rendering/scale';
+import type { SimulationBody, SolarSystemPhysics, SystemDiagnostics } from '../physics/integrator';
+import type { CameraMode, SolarSystemScene } from '../rendering/SolarSystemScene';
+import { SCALE_MODE_META, radialDistanceAU, type ScaleMode } from '../rendering/scale';
+import type { DetailMode } from '../rendering/Detail';
+import type { Arrival } from './Arrival';
+import { icon, type Icon } from './icons';
+import { NAV_IDS, shell, SPEED_PRESETS, TOUR } from './markup';
+import { Soundscape } from './Soundscape';
+import { ExperimentLab } from './ExperimentLab';
+import { RingScanner } from './RingScanner';
+import { solarOrbitAt } from '../physics/experiment';
 
-export interface SpeedPreset {
-  label: string;
-  daysPerSec: number;
-}
-
-export const SPEED_PRESETS: SpeedPreset[] = [
-  { label: '实时', daysPerSec: 1 / 86400 },
-  { label: '1h/s', daysPerSec: 1 / 24 },
-  { label: '1d/s', daysPerSec: 1 },
-  { label: '12d/s', daysPerSec: 12 },
-  { label: '60d/s', daysPerSec: 60 },
-  { label: '1yr/s', daysPerSec: 365.25 },
-];
-
-const NAV_IDS = [
-  'sun',
-  'mercury',
-  'venus',
-  'earth',
-  'mars',
-  'jupiter',
-  'saturn',
-  'uranus',
-  'neptune',
-  'pluto',
-  'halley',
-];
+export { SPEED_PRESETS } from './markup';
 
 const CATEGORY_ZH: Record<string, string> = {
-  star: 'G2V 恒星',
-  planet: '大行星',
-  dwarf: '矮行星',
-  moon: '天然卫星',
-  comet: '周期彗星',
-  custom: '实验天体',
+  star: 'G2V 恒星', planet: '行星', dwarf: '矮行星', moon: '天然卫星', comet: '彗星', custom: '实验天体',
 };
+const OPENERS = {
+  left: 'btn-toggle-lab', right: 'btn-toggle-info', time: 'btn-time',
+  help: 'btn-help', layers: 'btn-layers', ruler: 'btn-ruler', probe: 'btn-probe', ring: 'btn-ring',
+};
+type Panel = keyof typeof OPENERS;
 
 export class ObservatoryHUD {
-  private root: HTMLElement;
-  private physics: SolarSystemPhysics;
-  private scene: SolarSystemScene;
-
   public isPlaying = true;
   public timeDirection: 1 | -1 = 1;
-  public daysPerSec = 12; // Aesthetic default: 12 days/sec (Earth orbits in 30s, Mercury briskly in 7s!)
-
-  private labOpen = true;
-  private infoOpen = true;
+  public daysPerSec = 1;
+  private manualSpeed = false;
+  private instrumentOrigin?: { id: string; overview: boolean };
+  private current: Panel | null = null;
+  private shellEl: HTMLElement;
+  private inspectorBodyEl: HTMLElement;
+  private lab: ExperimentLab;
+  private rings: RingScanner;
   private cinematicMode = false;
-
-  // Launch lab state (matches default 'comet' preset)
-  private launchPreset: LaunchBodyConfig['preset'] = 'comet';
-  private launchDist = 2.4;
-  private launchSpeed = 0.85;
-  private launchMassEarth = 1e-9;
-
-  // Cached DOM references for smooth 20Hz live telemetry updates without rebuilding DOM
-  private shellEl!: HTMLElement;
-  private leftDrawerEl!: HTMLElement;
-  private rightDrawerEl!: HTMLElement;
-  private labToggleBtn!: HTMLButtonElement;
-  private infoToggleBtn!: HTMLButtonElement;
-
-  private utcEl!: HTMLElement;
-  private jdEl!: HTMLElement;
-  private playBtn!: HTMLButtonElement;
-  private dirBtn!: HTMLButtonElement;
-  private speedValEl!: HTMLElement;
-  private speedChips: HTMLButtonElement[] = [];
-  private navPills = new Map<string, HTMLButtonElement>();
-
-  // Diagnostics refs
-  private diagDriftEl!: HTMLElement;
-  private diagEnergyEl!: HTMLElement;
-  private diagBaryEl!: HTMLElement;
-  private diagFpsEl!: HTMLElement;
-
-  // Right inspector dynamic container
-  private inspectorBodyEl!: HTMLElement;
+  private sound = new Soundscape();
+  private toastTimer = 0;
+  private tourIndex = -1;
+  private tourElapsed = 0;
+  private tourPaused = false;
+  private beforeTour?: { isPlaying: boolean; daysPerSec: number; timeDirection: 1 | -1 };
   private lastInspectorBodyId = '';
   private teleSpeedEl: HTMLElement | null = null;
   private teleDistEl: HTMLElement | null = null;
@@ -97,542 +52,570 @@ export class ObservatoryHUD {
   private teleEccSubEl: HTMLElement | null = null;
   private teleEccCardEl: HTMLElement | null = null;
 
-  constructor(root: HTMLElement, physics: SolarSystemPhysics, scene: SolarSystemScene) {
-    this.root = root;
-    this.physics = physics;
-    this.scene = scene;
-
-    // On narrow/mid viewports start drawers collapsed so 3D cosmos shines unobstructed
-    if (window.innerWidth < 1120) {
-      this.labOpen = false;
-      this.infoOpen = false;
+  constructor(private root: HTMLElement, private physics: SolarSystemPhysics, private scene: SolarSystemScene, arrival: Arrival) {
+    root.innerHTML = shell(physics);
+    this.shellEl = this.el('hud-shell');
+    this.inspectorBodyEl = this.el('inspector-body');
+    this.rings = new RingScanner(root, scene, msg => this.toast(msg));
+    this.lab = new ExperimentLab(root, physics, scene, (id) => this.navigate(id), () => this.overview(),
+      () => this.selectBody(scene.focusedBodyId, false));
+    for (const [key, id] of Object.entries(OPENERS)) {
+      this.el(id).setAttribute('aria-controls', 'drawer-' + key);
+      this.on(id, () => this.toggle(key as Panel));
+      this.on('close-drawer-' + key, () => this.panel(null));
     }
-
-    this.buildDOM();
-    this.bindKeyboardShortcuts();
-    this.selectBody('sun', false);
-
-    window.addEventListener('resize', () => {
-      if (window.innerWidth < 1020 && (this.labOpen && this.infoOpen)) {
-        this.labOpen = false;
-        this.leftDrawerEl.classList.toggle('is-collapsed', true);
-        this.labToggleBtn.classList.toggle('is-active', false);
-      }
+    this.on('btn-scale', () => this.toggle('layers'));
+    this.on('btn-speed', () => this.toggle('time'));
+    this.on('btn-replay', () => {
+      this.overview(true);
+      arrival.replay();
     });
-  }
-
-  private buildDOM(): void {
-    const navButtonsHTML = NAV_IDS.map((id) => {
-      const b = this.physics.bodyMap.get(id);
-      if (!b) return '';
-      return `<button class="planet-pill" data-nav-id="${id}" type="button">
-        <span class="planet-pill__dot" style="background:${b.spec.colorHex}"></span>
-        <span>${b.spec.nameZh}</span>
-      </button>`;
-    }).join('');
-
-    const speedChipsHTML = SPEED_PRESETS.map(
-      (p, idx) =>
-        `<button class="speed-chip ${p.daysPerSec === this.daysPerSec ? 'is-active' : ''}" data-speed-idx="${idx}" type="button">${p.label}</button>`
-    ).join('');
-
-    this.root.innerHTML = `
-      <div class="hud-shell" id="hud-shell">
-        <button class="cinematic-exit" id="btn-exit-cinematic" type="button">退出纯净观星 (H)</button>
-
-        <!-- TOP BAR -->
-        <header class="hud-top">
-          <div class="brand-card glass-panel">
-            <div class="brand-orb"></div>
-            <div class="brand-title">
-              <h1>HELIOS</h1>
-              <span>太阳系真实物理模拟</span>
-              <span class="brand-badge">Yoshida-4 · 1PN GR</span>
-            </div>
-          </div>
-
-          <nav class="planet-nav glass-panel" aria-label="天体快捷导航">
-            ${navButtonsHTML}
-          </nav>
-
-          <div class="top-actions glass-panel">
-            <button class="icon-btn ${this.labOpen ? 'is-active' : ''}" id="btn-toggle-lab" type="button" title="物理实验台">物理实验室</button>
-            <button class="icon-btn ${this.infoOpen ? 'is-active' : ''}" id="btn-toggle-info" type="button" title="天体实时遥测">天体遥测</button>
-            <button class="icon-btn" id="btn-reset-view" type="button" title="重置全景视角 (R)">全景</button>
-            <button class="icon-btn" id="btn-cinematic" type="button" title="隐藏界面纯净观星 (H)">纯净</button>
-          </div>
-        </header>
-
-        <!-- LEFT DRAWER: PHYSICS LAB -->
-        <aside class="hud-left glass-panel ${this.labOpen ? '' : 'is-collapsed'}" id="drawer-left">
-          <div class="drawer-header">
-            <span class="drawer-title">物理实验室</span>
-            <span class="drawer-sub">N-BODY LAB</span>
-          </div>
-          <div class="drawer-body">
-            <!-- Scale Mode -->
-            <div class="section-block">
-              <div class="section-label"><span>空间比例尺</span><span>SCALE</span></div>
-              <div class="segmented" id="scale-segmented">
-                <button type="button" data-scale="observatory" class="is-active">观星美学</button>
-                <button type="button" data-scale="true_orbit">真实轨道</button>
-                <button type="button" data-scale="true_size">真实尺寸</button>
-              </div>
-              <p class="section-hint" id="scale-desc">${SCALE_MODE_META.observatory.descZh}</p>
-            </div>
-
-            <!-- Physics & Visual Toggles -->
-            <div class="section-block">
-              <div class="section-label"><span>物理定律与观测图层</span><span>LAYERS</span></div>
-              <div class="toggle-grid">
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">N 体相互引力摄动</span>
-                    <span class="toggle-row__sub">行星间真实牛顿万有引力耦合</span>
-                  </span>
-                  <input type="checkbox" id="chk-mutual" checked />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">广义相对论 1PN 修正</span>
-                    <span class="toggle-row__sub">水星近日点 43″/世纪进动</span>
-                  </span>
-                  <input type="checkbox" id="chk-gr" checked />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">星体云雾与粒子特效</span>
-                    <span class="toggle-row__sub">日珥太阳风 · 极光 · 冰环粒子 · 火山羽流</span>
-                  </span>
-                  <input type="checkbox" id="chk-fx" checked />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">3D 时空引力势阱</span>
-                    <span class="toggle-row__sub">史瓦西漏斗 · 光子球 · 引力红移</span>
-                  </span>
-                  <input type="checkbox" id="chk-well" />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">开普勒第二定律扫掠面积</span>
-                    <span class="toggle-row__sub">等时间扫过相等轨道面积</span>
-                  </span>
-                  <input type="checkbox" id="chk-kepler" />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">实时速度 / 引力矢量</span>
-                    <span class="toggle-row__sub">青色速度 v · 琥珀引力加速度 a</span>
-                  </span>
-                  <input type="checkbox" id="chk-vectors" />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">太阳系质心 (SSB) 标尺</span>
-                    <span class="toggle-row__sub">观察木星将质心拉出太阳表面</span>
-                  </span>
-                  <input type="checkbox" id="chk-bary" />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">小行星带 & 柯伊伯带</span>
-                    <span class="toggle-row__sub">3900 颗开普勒角速度岩石冰体</span>
-                  </span>
-                  <input type="checkbox" id="chk-belts" checked />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">黄道极坐标网格</span>
-                    <span class="toggle-row__sub">AU 同心圆与春分点 0° 基准</span>
-                  </span>
-                  <input type="checkbox" id="chk-grid" />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">参考轨道与 N 体轨迹尾迹</span>
-                    <span class="toggle-row__sub">显示开普勒参考线及实迹</span>
-                  </span>
-                  <input type="checkbox" id="chk-orbits" checked />
-                  <span class="switch"></span>
-                </label>
-                <label class="toggle-row">
-                  <span class="toggle-row__text">
-                    <span class="toggle-row__title">星际天体标注</span>
-                    <span class="toggle-row__sub">可点击标签平滑追踪天体</span>
-                  </span>
-                  <input type="checkbox" id="chk-labels" checked />
-                  <span class="switch"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Solar Mass Perturbation Slider -->
-            <div class="section-block">
-              <div class="section-label"><span>恒星质量扰动实验</span><span>M☉</span></div>
-              <div class="range-field">
-                <div class="range-header">
-                  <span>太阳质量倍率</span>
-                  <span class="range-value" id="val-solar-mass">1.00 M☉</span>
-                </div>
-                <input type="range" id="rng-solar-mass" min="0.20" max="2.50" step="0.02" value="1.00" />
-              </div>
-              <p class="section-hint">拖动改变太阳质量，所有行星轨道将依据牛顿引力实时变形或进入双曲线逃逸。</p>
-            </div>
-
-            <!-- Launch Custom Body -->
-            <div class="section-block">
-              <div class="section-label"><span>发射自定义天体</span><span>INJECT</span></div>
-              <div class="segmented" id="launch-preset-seg">
-                <button type="button" data-preset="asteroid">小行星</button>
-                <button type="button" data-preset="comet" class="is-active">彗星</button>
-                <button type="button" data-preset="rogue_planet">流浪行星</button>
-              </div>
-              <div class="range-field">
-                <div class="range-header">
-                  <span>初始日心距离</span>
-                  <span class="range-value" id="val-launch-dist">2.40 AU</span>
-                </div>
-                <input type="range" id="rng-launch-dist" min="0.6" max="15.0" step="0.2" value="2.4" />
-              </div>
-              <div class="range-field">
-                <div class="range-header">
-                  <span>初速度系数 (相对圆轨 v₀)</span>
-                  <span class="range-value" id="val-launch-speed">0.85× · 椭圆</span>
-                </div>
-                <input type="range" id="rng-launch-speed" min="0.45" max="1.55" step="0.02" value="0.85" />
-              </div>
-              <div class="btn-row">
-                <button type="button" class="btn btn--gold" id="btn-launch-body">✦ 发射入轨</button>
-                <button type="button" class="btn" id="btn-clear-custom">清除实验体</button>
-              </div>
-            </div>
-
-            <!-- Symplectic Conservation Monitor -->
-            <div class="section-block">
-              <div class="section-label"><span>辛积分守恒监视</span><span>TELEMETRY</span></div>
-              <div class="diag-box">
-                <div class="diag-row"><span>能量相对漂移 ΔE/|E₀|</span><span id="diag-drift">0.00e+0</span></div>
-                <div class="diag-row"><span>系统总机械能 E</span><span id="diag-energy">—</span></div>
-                <div class="diag-row"><span>质心偏离太阳中心</span><span id="diag-bary">—</span></div>
-                <div class="diag-row"><span>渲染帧率 / 子步数</span><span id="diag-fps">60 FPS</span></div>
-              </div>
-              <p class="section-hint" style="font-size:10px; opacity:0.78;">
-                星空底图：NASA/Goddard SVS 4851 (Gaia DR2/Tycho-2) · 亮星表：ESA Hipparcos (VizieR I/239, V≤6) · 哈雷 2061 星历：NASA/JPL Horizons (JPL#75/DE441)
-              </p>
-            </div>
-          </div>
-        </aside>
-
-        <!-- RIGHT DRAWER: CELESTIAL INSPECTOR -->
-        <aside class="hud-right glass-panel ${this.infoOpen ? '' : 'is-collapsed'}" id="drawer-right">
-          <div class="drawer-header">
-            <span class="drawer-title">天体实时遥测</span>
-            <span class="drawer-sub">EPHEMERIS</span>
-          </div>
-          <div class="drawer-body" id="inspector-body"></div>
-        </aside>
-
-        <!-- BOTTOM FLOATING TIME CONSOLE -->
-        <footer class="hud-bottom glass-panel">
-          <div class="time-readout">
-            <span class="time-readout__utc" id="time-utc">2026-12-08 20:39 UTC</span>
-            <span class="time-readout__jd" id="time-jd">JD 2461383.00 · +12 d/s</span>
-          </div>
-
-          <div class="time-controls">
-            <button class="transport-btn" id="btn-reverse" type="button" title="时间倒流（辛积分可逆）">↺</button>
-            <button class="transport-btn transport-btn--play" id="btn-play" type="button" title="暂停 / 播放 (Space)">❚❚</button>
-          </div>
-
-          <div class="speed-cluster">
-            <div class="speed-presets" id="speed-presets">
-              ${speedChipsHTML}
-            </div>
-          </div>
-
-          <div class="epoch-cluster">
-            <button class="epoch-btn" id="btn-epoch-now" type="button" title="跳转到当前现实时间星历">此刻星历</button>
-            <button class="epoch-btn" id="btn-epoch-j2000" type="button" title="跳转到 J2000.0 标准历元">J2000</button>
-            <button class="epoch-btn" id="btn-epoch-halley" type="button" title="跳转到 2061 年哈雷彗星近日点回归">哈雷 2061</button>
-          </div>
-        </footer>
-      </div>
-    `;
-
-    // Cache key elements
-    this.shellEl = this.root.querySelector('#hud-shell')!;
-    this.leftDrawerEl = this.root.querySelector('#drawer-left')!;
-    this.rightDrawerEl = this.root.querySelector('#drawer-right')!;
-    this.labToggleBtn = this.root.querySelector('#btn-toggle-lab')!;
-    this.infoToggleBtn = this.root.querySelector('#btn-toggle-info')!;
-    this.utcEl = this.root.querySelector('#time-utc')!;
-    this.jdEl = this.root.querySelector('#time-jd')!;
-    this.playBtn = this.root.querySelector('#btn-play')!;
-    this.dirBtn = this.root.querySelector('#btn-reverse')!;
-    this.speedValEl = this.root.querySelector('#time-jd')!;
-    this.diagDriftEl = this.root.querySelector('#diag-drift')!;
-    this.diagEnergyEl = this.root.querySelector('#diag-energy')!;
-    this.diagBaryEl = this.root.querySelector('#diag-bary')!;
-    this.diagFpsEl = this.root.querySelector('#diag-fps')!;
-    this.inspectorBodyEl = this.root.querySelector('#inspector-body')!;
-
-    this.root.querySelectorAll<HTMLButtonElement>('[data-nav-id]').forEach((btn) => {
+    this.on('btn-explore', () => this.overview(true));
+    this.on('btn-reset-view', () => this.overview());
+    this.on('brand', () => this.overview(true));
+    this.on('btn-zoom-in', () => this.scene.zoom(0.74));
+    this.on('btn-zoom-out', () => this.scene.zoom(1 / 0.74));
+    this.on('btn-cinematic', () => this.cinematic());
+    this.on('btn-exit-cinematic', () => this.cinematic());
+    this.on('btn-photo', () => void this.photograph());
+    this.on('btn-sound', async () => {
+      try {
+        const on = await this.sound.toggle();
+        this.setTool('btn-sound', on ? 'sound' : 'mute', on ? '关闭环境音' : '开启环境音');
+        this.el('btn-sound').classList.toggle('is-active', on);
+      } catch { this.toast('此浏览器无法播放环境音'); }
+    });
+    this.el('btn-full').hidden = !document.fullscreenEnabled;
+    this.on('btn-full', async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch { this.toast('当前浏览器限制了全屏显示'); }
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const active = !!document.fullscreenElement;
+      this.setTool('btn-full', active ? 'exit' : 'enter', active ? '退出全屏' : '全屏');
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-nav-id]').forEach(btn => {
       const id = btn.dataset.navId!;
-      this.navPills.set(id, btn);
-      btn.addEventListener('click', () => {
-        this.scene.focusBody(id);
-        this.selectBody(id, false);
-      });
+      btn.onclick = () => this.navigate(id);
+      btn.onpointerenter = e => { if (e.pointerType === 'mouse') this.scene.highlight(id); };
+      btn.onpointerleave = () => this.scene.highlight('');
+      btn.onfocus = () => this.scene.highlight(id);
+      btn.onblur = () => this.scene.highlight('');
     });
-
-    this.speedChips = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-speed-idx]'));
-    this.speedChips.forEach((chip) => {
-      chip.addEventListener('click', () => {
-        const idx = Number(chip.dataset.speedIdx);
-        const preset = SPEED_PRESETS[idx];
-        if (!preset) return;
-        this.daysPerSec = preset.daysPerSec;
-        this.isPlaying = true;
-        this.syncTransportUI();
-      });
-    });
-
-    this.bindControls();
+    this.bindLayers();
+    this.bindTransport();
+    this.bindTour();
+    this.bindKeyboard();
+    this.bindRuler();
+    this.bindProbe();
+    this.selectBody('sun', false);
+    this.panel(null);
+    this.update(physics.computeDiagnostics(), 0);
+    window.addEventListener('resize', () => this.resize());
+    const drawerObserver = new ResizeObserver(() => this.resize());
+    this.root.querySelectorAll('.drawer').forEach(el => drawerObserver.observe(el));
   }
 
-  private bindControls(): void {
-    this.labToggleBtn.addEventListener('click', () => {
-      this.labOpen = !this.labOpen;
-      this.leftDrawerEl.classList.toggle('is-collapsed', !this.labOpen);
-      this.labToggleBtn.classList.toggle('is-active', this.labOpen);
-    });
+  private el(id: string): HTMLElement { return this.root.querySelector<HTMLElement>('#' + id)!; }
+  private input(id: string): HTMLInputElement { return this.el(id) as HTMLInputElement; }
+  private on(id: string, fn: () => void): void { this.el(id).addEventListener('click', fn); }
+  private each(selector: string, fn: (btn: HTMLButtonElement) => void): void {
+    this.root.querySelectorAll<HTMLButtonElement>(selector).forEach(btn => btn.addEventListener('click', () => fn(btn)));
+  }
 
-    this.infoToggleBtn.addEventListener('click', () => {
-      this.infoOpen = !this.infoOpen;
-      this.rightDrawerEl.classList.toggle('is-collapsed', !this.infoOpen);
-      this.infoToggleBtn.classList.toggle('is-active', this.infoOpen);
-    });
+  private setTool(id: string, glyph: Icon, label: string): void {
+    const b = this.el(id);
+    b.innerHTML = icon(glyph);
+    b.title = label;
+    b.setAttribute('aria-label', label);
+  }
 
-    this.root.querySelector('#btn-reset-view')!.addEventListener('click', () => {
-      this.scene.resetOverview();
-      this.selectBody('sun', false);
-    });
+  private toast(text: string): void {
+    const el = this.el('toast');
+    el.textContent = text;
+    el.classList.add('show');
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => el.classList.remove('show'), 2700);
+  }
 
-    const toggleCinematic = () => {
-      this.cinematicMode = !this.cinematicMode;
-      this.shellEl.classList.toggle('is-cinematic', this.cinematicMode);
-      this.scene.options.showLabels = !this.cinematicMode && (this.root.querySelector('#chk-labels') as HTMLInputElement).checked;
-    };
-    this.root.querySelector('#btn-cinematic')!.addEventListener('click', toggleCinematic);
-    this.root.querySelector('#btn-exit-cinematic')!.addEventListener('click', toggleCinematic);
+  private async photograph(): Promise<void> {
+    try {
+      const subject = this.scene.isOverview ? 'solar-system' : this.scene.focusedBodyId;
+      const date = julianDateToDate(this.physics.julianDate).toISOString().slice(0, 10);
+      const blob = await this.scene.capture();
+      if (!blob) throw Error();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `HELIOS-${subject}-${date}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 15000);
+      this.toast('已生成无界面照片');
+    } catch { this.toast('照片生成失败，请重新尝试'); }
+  }
 
-    // Scale mode segmented control
-    const scaleDescEl = this.root.querySelector('#scale-desc')!;
-    const scaleBtns = this.root.querySelectorAll<HTMLButtonElement>('#scale-segmented button');
-    scaleBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.dataset.scale as ScaleMode;
-        scaleBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
-        scaleDescEl.textContent = SCALE_MODE_META[mode].descZh;
-        this.scene.setScaleMode(mode);
-      });
-    });
-
-    // Physics & visual checkboxes
-    const bindChk = (id: string, cb: (checked: boolean) => void) => {
-      const el = this.root.querySelector<HTMLInputElement>(`#${id}`)!;
-      el.addEventListener('change', () => cb(el.checked));
-    };
-
-    bindChk('chk-mutual', (v) => (this.physics.enableMutualGravity = v));
-    bindChk('chk-gr', (v) => (this.physics.enableGeneralRelativity = v));
-    bindChk('chk-fx', (v) => (this.scene.options.showEffects = v));
-    bindChk('chk-well', (v) => (this.scene.options.showGravityWell = v));
-    bindChk('chk-kepler', (v) => {
-      this.scene.options.showKeplerArea = v;
-      if (v && this.scene.focusedBodyId === 'sun') {
-        // Auto-select Mercury (e=0.206) so equal-area wedges are dramatically visible!
-        this.scene.focusBody('mercury');
-        this.selectBody('mercury', false);
+  private resize(): void {
+    const panel = this.current && this.el('drawer-' + this.current);
+    const bottom = innerWidth < 760 && innerHeight > 520;
+    const rightInset = panel && !bottom ? panel.offsetWidth + 20 : 0;
+    const bottomInset = panel && bottom ? Math.max(0, panel.offsetHeight - 96) : 0;
+    this.scene.setPanelInset(rightInset, bottomInset);
+  }
+  private toggle(key: Panel): void { this.panel(key === this.current ? null : key); }
+  private panel(next: Panel | null): void {
+    if (next && this.tourIndex >= 0) this.stopTour();
+    if (this.cinematicMode && next) this.cinematic();
+    const previous = this.current;
+    this.current = next;
+    this.shellEl.classList.toggle('is-open', !!next);
+    for (const [key, id] of Object.entries(OPENERS)) {
+      this.el('drawer-' + key).hidden = key !== next;
+      this.el(id).setAttribute('aria-expanded', String(key === next));
+      this.el(id).classList.toggle('is-active', key === next);
+    }
+    if (previous === 'left' && next !== 'left') this.lab.leave();
+    if (previous === 'ruler' && next !== 'ruler') this.scene.setRuler(null);
+    if (previous === 'ring' && next !== 'ring') this.rings.close();
+    if (next === 'ring') this.rings.open(this.physics.bodyMap.get(this.scene.focusedBodyId)!.spec);
+    this.root.parentElement!.classList.toggle('probing', next === 'probe' || next === 'ring');
+    if (previous === 'probe' || next === 'probe') {
+      this.scene.probe.active = next === 'probe';
+      if (this.scene.probe.active) {
+        const mode = this.scene.options.scaleMode;
+        const maximum = radialDistanceAU(0.9 * (mode === 'true_orbit' ? 425 : 170), mode);
+        this.input('rng-probe').max = Math.log10(maximum).toFixed(4);
+        if (this.scene.probe.radiusAU > maximum) this.scene.probe.preset(1);
+        this.updateProbe();
       }
-    });
-    bindChk('chk-vectors', (v) => (this.scene.options.showVectors = v));
-    bindChk('chk-bary', (v) => (this.scene.options.showBarycenter = v));
-    bindChk('chk-belts', (v) => (this.scene.options.showBelts = v));
-    bindChk('chk-grid', (v) => (this.scene.options.showEclipticGrid = v));
-    bindChk('chk-orbits', (v) => {
-      this.scene.options.showOrbits = v;
-      this.scene.options.showTrails = v;
-    });
-    bindChk('chk-labels', (v) => (this.scene.options.showLabels = v));
+    }
+    if (this.instrumentOrigin && previous !== next) {
+      const { id, overview } = this.instrumentOrigin;
+      this.instrumentOrigin = undefined;
+      if (this.scene.isOverview) {
+        if (overview || !this.physics.bodyMap.has(id)) this.scene.resetOverview();
+        else this.scene.focusBody(id);
+        this.selectBody(this.scene.focusedBodyId, false);
+      }
+    }
+    if ((next === 'ruler' || next === 'left') && !this.instrumentOrigin) {
+      this.instrumentOrigin = { id: this.scene.focusedBodyId, overview: this.scene.isOverview };
+    }
+    if (next === 'ruler') this.setupRuler();
+    if (next === 'left') {
+      this.lab.open();
+      this.selectBody(this.scene.focusedBodyId, false);
+    }
+    if (next === 'time') this.input('epoch-date').value = julianDateToDate(this.physics.julianDate).toISOString().slice(0, 10);
+    if (next) this.el('drawer-' + next).querySelector('.drawer-body')!.scrollTop = 0;
+    if (previous && !next && this.el('drawer-' + previous).contains(document.activeElement)) {
+      this.el(OPENERS[previous]).focus({ preventScroll: true });
+    }
+    this.resize();
+    this.modes();
+    if (next === 'probe') this.scene.fitProbe();
+  }
 
-    // Solar mass slider
-    const rngMass = this.root.querySelector<HTMLInputElement>('#rng-solar-mass')!;
-    const valMass = this.root.querySelector('#val-solar-mass')!;
-    rngMass.addEventListener('input', () => {
-      const m = parseFloat(rngMass.value);
-      valMass.textContent = `${m.toFixed(2)} M☉`;
-      this.physics.setSolarMassMultiplier(m);
-    });
+  private cinematic(): void {
+    if (!this.cinematicMode) this.panel(null);
+    this.cinematicMode = !this.cinematicMode;
+    this.shellEl.classList.toggle('is-cinematic', this.cinematicMode);
+    this.scene.options.showLabels = !this.cinematicMode && this.input('chk-labels').checked;
+    this.root.querySelectorAll<HTMLElement>('.hud-top,.hud-bottom,.view-tools,.planet-nav,.tour-card,.well-tools')
+      .forEach(el => el.inert = this.cinematicMode);
+  }
 
-    // Launch custom body controls
-    const presetBtns = this.root.querySelectorAll<HTMLButtonElement>('#launch-preset-seg button');
-    presetBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.launchPreset = btn.dataset.preset as LaunchBodyConfig['preset'];
-        presetBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
-        this.launchMassEarth =
-          this.launchPreset === 'rogue_planet' ? 320 : this.launchPreset === 'comet' ? 1e-9 : 1e-6;
-      });
-    });
+  private modes(): void {
+    const touring = this.tourIndex >= 0;
+    const well = this.scene.options.showGravityWell;
+    this.input('chk-well').checked = well;
+    this.el('btn-well').setAttribute('aria-pressed', String(well && this.current !== 'left'));
+    this.el('btn-tour').setAttribute('aria-pressed', String(touring));
+    this.el('btn-explore').setAttribute('aria-pressed', String(!well && !touring && this.current !== 'left'));
+    this.el('btn-toggle-lab').setAttribute('aria-pressed', String(this.current === 'left'));
+    this.root.querySelector<HTMLElement>('.well-tools')!.hidden = !well || !this.scene.isOverview || !!this.current;
+    this.el('btn-ring').hidden = touring || !!this.current || !this.scene.ringProfile;
+    this.root.querySelector<HTMLElement>('.tour-card')!.hidden = !touring;
+    this.shellEl.classList.toggle('touring', touring);
+  }
 
-    const rngDist = this.root.querySelector<HTMLInputElement>('#rng-launch-dist')!;
-    const valDist = this.root.querySelector('#val-launch-dist')!;
-    rngDist.addEventListener('input', () => {
-      this.launchDist = parseFloat(rngDist.value);
-      valDist.textContent = `${this.launchDist.toFixed(2)} AU`;
-    });
+  private overview(clearWell = false): void {
+    this.stopTour();
+    this.panel(null);
+    if (clearWell) this.scene.setGravityWell(false);
+    else this.scene.resetOverview();
+    this.selectBody('sun', false);
+  }
 
-    const rngSpeed = this.root.querySelector<HTMLInputElement>('#rng-launch-speed')!;
-    const valSpeed = this.root.querySelector('#val-launch-speed')!;
-    rngSpeed.addEventListener('input', () => {
-      this.launchSpeed = parseFloat(rngSpeed.value);
-      const orbitType =
-        this.launchSpeed >= 1.414 ? '逃逸双曲线' : Math.abs(this.launchSpeed - 1.0) < 0.06 ? '近圆轨道' : '椭圆轨道';
-      valSpeed.textContent = `${this.launchSpeed.toFixed(2)}× · ${orbitType}`;
-    });
+  private navigate(id: string): void {
+    this.stopTour();
+    if (this.current !== 'right' || innerWidth < 980) this.panel(null);
+    this.scene.focusBody(id);
+    this.selectBody(id, false);
+  }
 
-    this.root.querySelector('#btn-launch-body')!.addEventListener('click', () => {
-      const created = this.physics.launchCustomBody({
-        preset: this.launchPreset,
-        distanceAU: this.launchDist,
-        angleDeg: Math.random() * 360,
-        inclinationDeg: this.launchPreset === 'comet' ? 22 : (Math.random() - 0.5) * 10,
-        speedFactor: this.launchSpeed,
-        massEarth: this.launchMassEarth,
-      });
-      this.scene.syncBodiesWithPhysics();
-      this.scene.focusBody(created.spec.id);
-      this.selectBody(created.spec.id, true);
+  public selectBody(bodyId: string, fromScene = true): void {
+    const body = this.physics.bodyMap.get(bodyId);
+    if (!body) return;
+    if (fromScene) {
+      this.stopTour();
+      if (this.current !== 'right' || innerWidth < 980) this.panel(null);
+    }
+    const overview = this.scene.isOverview;
+    this.adaptSpeed();
+    this.root.querySelectorAll<HTMLButtonElement>('[data-nav-id]').forEach(b => {
+      const active = !overview && b.dataset.navId === bodyId;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
+      if (active && innerWidth < 760) b.scrollIntoView({ block: 'nearest', inline: 'center' });
     });
+    this.el('focus-name').textContent = overview ? '太阳系' : body.spec.nameZh.split(' · ')[0];
+    this.el('focus-en').textContent = overview ? 'SOLAR SYSTEM' : body.spec.name.toUpperCase();
+    this.renderInspectorStatic(body);
+    this.updateLiveTelemetry(body);
+    this.sound.tune(Math.max(0, this.physics.bodies.indexOf(body)));
+    this.modes();
+  }
 
-    this.root.querySelector('#btn-clear-custom')!.addEventListener('click', () => {
-      const wasCustom = this.scene.focusedBodyId.startsWith('custom_');
-      this.physics.clearCustomBodies();
-      this.scene.syncBodiesWithPhysics();
-      if (wasCustom) {
+  private bindLayers(): void {
+    const setWell = (on: boolean) => {
+      this.stopTour();
+      this.scene.setGravityWell(on);
+      this.root.querySelectorAll('[data-profile]').forEach(b => b.classList.toggle('is-active', b.getAttribute('data-profile') === 'overview'));
+      this.selectBody('sun', false);
+    };
+    this.on('btn-well', () => {
+      this.panel(null);
+      setWell(!this.scene.options.showGravityWell || !this.scene.isOverview);
+    });
+    this.on('btn-well-layers', () => {
+      this.panel('layers');
+      const slider = this.input('rng-well');
+      slider.focus({ preventScroll: true });
+      slider.parentElement!.scrollIntoView({ block: 'center', behavior: 'instant' });
+    });
+    this.each('[data-profile]', b => {
+      this.scene.viewWellProfile(b.dataset.profile === 'side');
+      this.root.querySelectorAll('[data-profile]').forEach(btn => btn.classList.toggle('is-active', b === btn));
+    });
+    this.each('[data-scale]', b => {
+      const mode = b.dataset.scale as ScaleMode;
+      this.root.querySelectorAll('[data-scale]').forEach(button => button.classList.toggle('is-active', b === button));
+      this.el('scale-title').textContent = b.textContent;
+      this.el('scale-desc').textContent = SCALE_MODE_META[mode].descZh;
+      this.scene.setScaleMode(mode);
+    });
+    this.each('[data-detail]', b => {
+      this.scene.setDetail(b.dataset.detail as DetailMode);
+      this.root.querySelectorAll('[data-detail]').forEach(el => el.classList.toggle('is-active', el === b));
+    });
+    const options = this.scene.options;
+    const check = (name: string, apply: (checked: boolean) => void) => {
+      const el = this.input('chk-' + name);
+      el.onchange = () => apply(el.checked);
+    };
+    check('well', setWell);
+    check('fx', v => options.showEffects = v);
+    check('grid', v => options.showEclipticGrid = v);
+    check('labels', v => options.showLabels = v && !this.cinematicMode);
+    check('belts', v => options.showBelts = v);
+    check('orbits', v => options.showTrails = options.showOrbits = v);
+    check('vectors', v => options.showVectors = v);
+    check('bary', v => {
+      options.showBarycenter = v;
+      if (v) {
         this.scene.focusBody('sun');
         this.selectBody('sun', false);
       }
     });
+    check('kepler', v => {
+      options.showKeplerArea = v;
+      if (v) {
+        // A close-up of Mercury would hide the wedges and the other end of the radius.
+        this.scene.resetOverview();
+        this.selectBody('sun', false);
+        this.toast('已在全景标出水星的等时扫掠区');
+      }
+    });
+    const sky = this.input('rng-sky'), depth = this.input('rng-well');
+    sky.oninput = () => {
+      this.el('val-sky').textContent = sky.value + '%';
+      this.scene.setSkyBrightness(sky.valueAsNumber / 100);
+    };
+    depth.oninput = () => {
+      this.el('val-well').textContent = depth.valueAsNumber.toFixed(2) + '×';
+      if (!options.showGravityWell) setWell(true);
+      this.scene.wellDepth = depth.valueAsNumber;
+    };
+    depth.onchange = () => {
+      if (options.showGravityWell && this.scene.isOverview) this.scene.resetOverview();
+    };
+    this.on('btn-reset-layers', () => {
+      this.el('drawer-layers').querySelectorAll<HTMLInputElement>('input[type=checkbox]').forEach(el => {
+        if (el.checked !== el.defaultChecked) el.click();
+      });
+      sky.value = '100';
+      sky.dispatchEvent(new Event('input'));
+      depth.value = '1';
+      this.scene.wellDepth = 1;
+      this.el('val-well').textContent = '1.00×';
+      this.root.querySelector<HTMLElement>('[data-scale="observatory"]')!.click();
+      this.root.querySelector<HTMLElement>('[data-detail="auto"]')!.click();
+    });
+  }
 
-    // Transport controls
-    this.playBtn.addEventListener('click', () => {
+  private bindTransport(): void {
+    const reverse = () => {
+      this.stopTour();
+      this.timeDirection = this.timeDirection === 1 ? -1 : 1;
+      this.syncTransportUI();
+    };
+    this.on('btn-reverse', reverse);
+    this.on('btn-step-direction', reverse);
+    this.on('btn-play', () => {
+      if (this.tourIndex >= 0) return this.el('tour-pause').click();
       this.isPlaying = !this.isPlaying;
       this.syncTransportUI();
     });
-
-    this.dirBtn.addEventListener('click', () => {
-      this.timeDirection = this.timeDirection === 1 ? -1 : 1;
-      this.syncTransportUI();
-    });
-
-    // Epoch jumps
-    const resetEpoch = (jd: number, focusId?: string) => {
-      this.physics.reset(jd);
-      rngMass.value = '1.00';
-      valMass.textContent = '1.00 M☉';
-      this.scene.syncBodiesWithPhysics();
-      this.scene.refreshEpochOrbits();
-      if (focusId) {
-        this.scene.focusBody(focusId);
-        this.selectBody(focusId, false);
-      } else {
-        this.selectBody(this.scene.focusedBodyId, false);
-      }
-    };
-
-    this.root.querySelector('#btn-epoch-now')!.addEventListener('click', () => {
-      resetEpoch(dateToJulianDate(new Date()));
-    });
-    this.root.querySelector('#btn-epoch-j2000')!.addEventListener('click', () => {
-      resetEpoch(J2000_JD);
-    });
-    this.root.querySelector('#btn-epoch-halley')!.addEventListener('click', () => {
-      // Jump 35 days before NASA/JPL Horizons 2061-07-28 17:17 TDB perihelion (Tp = JD 2474034.220125)
-      resetEpoch(HALLEY_2061_JD - HALLEY_2061_JUMP_LEAD_DAYS, 'halley');
-      this.timeDirection = 1;
-      this.daysPerSec = 12;
+    const speed = (index: number) => {
+      this.stopTour();
+      this.manualSpeed = true;
+      this.daysPerSec = SPEED_PRESETS[Math.min(SPEED_PRESETS.length - 1, Math.max(0, index))].daysPerSec;
       this.isPlaying = true;
       this.syncTransportUI();
+    };
+    this.each('[data-speed-idx]', b => {
+      speed(Number(b.dataset.speedIdx));
+      this.panel(null);
+    });
+    this.on('btn-slower', () => speed(this.speedIndex() - 1));
+    this.on('btn-faster', () => speed(this.speedIndex() + 1));
+    this.each('[data-step]', b => {
+      this.isPlaying = false;
+      this.physics.step(Number(b.dataset.step));
+      this.syncTransportUI();
     });
 
+    const jump = (jd: number, halley = false) => {
+      this.stopTour();
+      this.panel(null);
+      const overview = this.scene.isOverview || this.scene.focusedBodyId.startsWith('custom_');
+      this.physics.reset(jd);
+      this.lab.reset();
+      this.scene.syncBodiesWithPhysics();
+      this.scene.refreshEpochOrbits();
+      if (halley) {
+        this.scene.options.cameraMode = 'free';
+        this.scene.options.showGravityWell = false;
+        this.timeDirection = 1;
+        this.manualSpeed = false;
+        this.daysPerSec = 1;
+        this.isPlaying = true;
+        this.navigate('halley');
+        this.toast('哈雷回归 · 距预计近日点还有 35 天');
+      } else {
+        this.isPlaying = false;
+        if (overview) this.overview();
+        else this.navigate(this.scene.focusedBodyId);
+      }
+      this.syncTransportUI();
+      this.update(this.physics.computeDiagnostics(), 0);
+    };
+    this.on('btn-epoch-now', () => jump(dateToJulianDate(new Date())));
+    this.on('btn-epoch-j2000', () => jump(J2000_JD));
+    this.on('btn-epoch-halley', () => jump(HALLEY_2061_JD - HALLEY_2061_JUMP_LEAD_DAYS, true));
+    this.el('date-form').onsubmit = e => {
+      e.preventDefault();
+      const date = this.input('epoch-date').valueAsDate;
+      if (date) jump(dateToJulianDate(date));
+    };
     this.syncTransportUI();
   }
 
-  private bindKeyboardShortcuts(): void {
-    window.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        this.isPlaying = !this.isPlaying;
-        this.syncTransportUI();
-      } else if (e.key === 'h' || e.key === 'H') {
-        this.cinematicMode = !this.cinematicMode;
-        this.shellEl.classList.toggle('is-cinematic', this.cinematicMode);
-      } else if (e.key === 'r' || e.key === 'R') {
-        this.scene.resetOverview();
-        this.selectBody('sun', false);
-      } else if (e.key >= '0' && e.key <= '9') {
-        const idx = Number(e.key);
-        const id = NAV_IDS[idx];
-        if (id) {
-          this.scene.focusBody(id);
-          this.selectBody(id, false);
-        }
-      } else if (e.key === 'c' || e.key === 'C') {
-        this.scene.focusBody('halley');
-        this.selectBody('halley', false);
-      }
-    });
+  private speedIndex(): number {
+    return SPEED_PRESETS.findIndex(p => p.daysPerSec === this.daysPerSec);
+  }
+
+  private adaptSpeed(): void {
+    if (this.manualSpeed || this.tourIndex >= 0) return;
+    const body = this.physics.bodyMap.get(this.scene.focusedBodyId);
+    const detail = !this.scene.isOverview && body && ['planet', 'moon', 'dwarf'].includes(body.spec.category);
+    const rate = detail ? 1 / 24 : 1;
+    if (this.daysPerSec === rate) return;
+    this.daysPerSec = rate;
+    this.syncTransportUI();
   }
 
   private syncTransportUI(): void {
-    this.playBtn.textContent = this.isPlaying ? '❚❚' : '▶';
-    this.dirBtn.textContent = this.timeDirection === 1 ? '↺' : '↻';
-    this.dirBtn.style.borderColor =
-      this.timeDirection === -1 ? 'rgba(103, 214, 255, 0.55)' : 'rgba(255, 255, 255, 0.12)';
-    this.speedChips.forEach((chip, idx) => {
-      chip.classList.toggle('is-active', Math.abs(SPEED_PRESETS[idx].daysPerSec - this.daysPerSec) < 1e-6);
+    this.setTool('btn-play', this.isPlaying ? 'pause' : 'play', this.isPlaying ? '暂停 (Space)' : '播放 (Space)');
+    const dir = this.timeDirection < 0;
+    this.el('btn-reverse').classList.toggle('is-active', dir);
+    this.el('btn-reverse').setAttribute('aria-pressed', String(dir));
+    this.el('btn-step-direction').textContent = dir ? '正向运行' : '反向运行';
+    const index = this.speedIndex();
+    this.el('btn-speed').firstElementChild!.textContent = (dir ? '− ' : '') + SPEED_PRESETS[index].label;
+    this.root.querySelectorAll('[data-speed-idx]').forEach((button, i) => button.classList.toggle('is-active', i === index));
+    (this.el('btn-slower') as HTMLButtonElement).disabled = index === 0;
+    (this.el('btn-faster') as HTMLButtonElement).disabled = index === SPEED_PRESETS.length - 1;
+  }
+
+  private bindTour(): void {
+    this.on('btn-tour', () => {
+      if (this.tourIndex >= 0) return this.stopTour();
+      this.panel(null);
+      this.scene.options.showGravityWell = false;
+      this.scene.options.cameraMode = 'free';
+      this.beforeTour = { isPlaying: this.isPlaying, daysPerSec: this.daysPerSec, timeDirection: this.timeDirection };
+      this.timeDirection = 1;
+      this.daysPerSec = 1 / 24;
+      this.visit(0);
+    });
+    this.on('tour-prev', () => this.visit(Math.max(0, this.tourIndex - 1)));
+    this.on('tour-next', () => this.visit(this.tourIndex + 1));
+    this.on('tour-pause', () => this.pauseTour(!this.tourPaused));
+    this.on('tour-stop', () => this.stopTour());
+    this.scene.controls.addEventListener('start', () => {
+      if (this.tourIndex >= 0 && !this.tourPaused) this.pauseTour(true);
     });
   }
 
-  public selectBody(bodyId: string, openDrawerIfHidden = true): void {
-    const body = this.physics.bodyMap.get(bodyId);
-    if (!body) return;
-
-    this.navPills.forEach((pill, id) => {
-      pill.classList.toggle('is-active', id === bodyId);
-    });
-
-    if (openDrawerIfHidden && !this.infoOpen && window.innerWidth >= 860) {
-      this.infoOpen = true;
-      this.rightDrawerEl.classList.remove('is-collapsed');
-      this.infoToggleBtn.classList.add('is-active');
+  private visit(index: number): void {
+    if (index >= TOUR.length) {
+      this.overview();
+      this.toast('巡游结束 · 已返回太阳系全景');
+      return;
     }
+    this.tourIndex = index;
+    this.tourElapsed = 0;
+    const [id, title, note] = TOUR[index];
+    this.el('tour-count').textContent = `${String(index + 1).padStart(2, '0')} / ${TOUR.length}　·　${this.physics.bodyMap.get(id)!.spec.nameZh}`;
+    this.el('tour-title').textContent = title;
+    this.el('tour-note').textContent = note;
+    (this.el('tour-prev') as HTMLButtonElement).disabled = index === 0;
+    this.scene.focusBody(id);
+    this.selectBody(id, false);
+    this.pauseTour(false);
+  }
 
-    this.renderInspectorStatic(body);
-    this.updateLiveTelemetry(body);
+  private pauseTour(paused: boolean): void {
+    this.tourPaused = paused;
+    this.isPlaying = !paused;
+    this.setTool('tour-pause', paused ? 'play' : 'pause', paused ? '继续巡游' : '暂停巡游');
+    this.scene.orbitRate = paused ? 0 : -0.062;
+    this.syncTransportUI();
+  }
+
+  private stopTour(): void {
+    if (this.tourIndex < 0) return;
+    this.scene.orbitRate = 0;
+    this.tourIndex = -1;
+    if (this.beforeTour) Object.assign(this, this.beforeTour);
+    this.adaptSpeed();
+    this.syncTransportUI();
+    this.modes();
+  }
+
+  public advance(seconds: number): void {
+    if (this.current === 'left') this.lab.advance(seconds);
+    if (this.tourIndex < 0 || this.tourPaused || this.scene.flying) return;
+    this.tourElapsed += seconds;
+    this.el('tour-progress').style.transform = `scaleX(${Math.min(1, this.tourElapsed / 9)})`;
+    if (this.tourElapsed >= 9) this.visit(this.tourIndex + 1);
+  }
+
+  private bindKeyboard(): void {
+    window.addEventListener('keydown', e => {
+      if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+      if (e.key === 'Escape') {
+        if (this.cinematicMode) this.cinematic();
+        else if (this.current) this.panel(null);
+        else if (this.tourIndex >= 0) this.stopTour();
+        return;
+      }
+      if (e.target instanceof HTMLElement && e.target.matches('input,textarea,select,[contenteditable]')) return;
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        if (e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible') && this.current) return;
+        e.preventDefault();
+        this.el('btn-play').click();
+      } else if (k === 'h') this.cinematic();
+      else if (k === 'p') void this.photograph();
+      else if (k === 'r') this.overview();
+      else if (k === 'c') this.navigate('halley');
+      else if (/^\d$/.test(k)) this.navigate(NAV_IDS[Number(k)]);
+      else if (k === '?') this.toggle('help');
+      else if (this.tourIndex >= 0 && k === 'arrowright') this.el('tour-next').click();
+      else if (this.tourIndex >= 0 && k === 'arrowleft') this.el('tour-prev').click();
+    });
+  }
+
+  private bindRuler(): void {
+    this.el('ruler-a').onchange = () => this.changeRuler('a');
+    this.el('ruler-b').onchange = () => this.changeRuler('b');
+    this.on('btn-fit', () => this.changeRuler('a'));
+  }
+
+  private bindProbe(): void {
+    this.each('[data-au]', b => {
+      this.scene.probe.preset(Number(b.dataset.au));
+      this.updateProbe();
+      this.scene.fitProbe();
+    });
+    this.input('rng-probe').oninput = () => {
+      this.scene.probe.radiusAU = 10 ** this.input('rng-probe').valueAsNumber;
+      this.updateProbe();
+      this.scene.fitProbe();
+    };
+    this.scene.probe.onPick = hit => {
+      if (hit) this.updateProbe();
+      else this.toast('请点按可见的势井网格');
+    };
+  }
+
+  private updateProbe(): void {
+    const radius = this.scene.probe.radiusAU;
+    const mass = this.physics.solarMassMultiplier;
+    const reading = solarOrbitAt(radius, mass);
+    const slider = this.input('rng-probe');
+    slider.valueAsNumber = Math.log10(radius);
+    this.el('probe-au').textContent = radius.toFixed(3) + ' AU';
+    slider.setAttribute('aria-valuetext', this.el('probe-au').textContent!);
+    this.el('probe-g').textContent = (reading.acceleration * 1000).toPrecision(4) + ' mm/s²';
+    this.el('probe-orbit').textContent = reading.circular.toFixed(2) + ' km/s';
+    this.el('probe-escape').textContent = reading.escape.toFixed(2) + ' km/s';
+    this.el('probe-mass').textContent = mass.toFixed(2) + ' M☉';
+    this.el('probe-period').textContent = reading.period > 730.5 ?
+      (reading.period / 365.25).toFixed(2) + ' 年' : reading.period.toFixed(2) + ' 天';
+    this.root.querySelectorAll<HTMLButtonElement>('[data-au]').forEach(b =>
+      b.classList.toggle('is-active', Math.abs(Number(b.dataset.au) - radius) < 0.0005));
+  }
+
+  private setupRuler(): void {
+    const options = this.physics.bodies.map(b => `<option value="${b.spec.id}">${b.spec.nameZh}</option>`).join('');
+    this.el('ruler-a').innerHTML = this.el('ruler-b').innerHTML = options;
+    this.input('ruler-a').value = 'earth';
+    this.input('ruler-b').value = this.scene.focusedBodyId === 'earth' ? 'moon' : this.scene.focusedBodyId;
+    this.changeRuler('a');
+  }
+
+  private changeRuler(first: 'a' | 'b'): void {
+    const a = this.input('ruler-a'), b = this.input('ruler-b');
+    if (a.value === b.value) (first === 'a' ? b : a).value = a.value === 'earth' ? 'sun' : 'earth';
+    this.scene.setRuler([a.value, b.value]);
+    this.selectBody(this.scene.focusedBodyId, false);
+    this.updateRuler();
+  }
+
+  private updateRuler(): void {
+    const a = this.physics.bodyMap.get(this.input('ruler-a').value);
+    const b = this.physics.bodyMap.get(this.input('ruler-b').value);
+    if (!a || !b) return;
+    const au = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y, a.pos.z - b.pos.z);
+    const seconds = au * AU_IN_KM / C_KMS;
+    const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60;
+    this.el('ruler-km').textContent = Math.round(au * AU_IN_KM).toLocaleString('en-US') + ' km';
+    this.el('ruler-au').textContent = au.toFixed(5) + ' AU';
+    this.el('ruler-light').textContent = (h ? h + '时 ' : '') + (m ? m + '分 ' : '') + (seconds % 60).toFixed(2) + '秒';
   }
 
   private renderInspectorStatic(body: SimulationBody): void {
@@ -699,7 +682,7 @@ export class ObservatoryHUD {
 
     this.inspectorBodyEl.innerHTML = `
       <div class="body-hero">
-        <div class="body-symbol" style="color:${s.colorHex}; border-color:${s.colorHex}44">${s.symbol}</div>
+        <i class="planet-mini body-symbol mini-${s.id}" style="--planet:${s.colorHex}"></i>
         <div class="body-hero__titles">
           <h2>${s.nameZh}</h2>
           <div class="body-hero__meta">
@@ -709,6 +692,7 @@ export class ObservatoryHUD {
         </div>
       </div>
 
+      ${relationHTML}
       <div class="section-block">
         <div class="section-label"><span>观测机位</span><span>CAMERA</span></div>
         <div class="segmented" id="cam-mode-seg">
@@ -722,7 +706,7 @@ export class ObservatoryHUD {
         <div class="tele-card">
           <span class="tele-card__label">实时轨道速率 v</span>
           <span class="tele-card__val" id="tele-speed">—</span>
-          <span class="tele-card__sub">Vis-Viva 瞬时解</span>
+          <span class="tele-card__sub">相对参考中心</span>
         </div>
         <div class="tele-card">
           <span class="tele-card__label">${s.category === 'moon' ? '距母星中心' : s.id === 'sun' ? '距太阳系质心' : '瞬时日心距 r'}</span>
@@ -732,7 +716,7 @@ export class ObservatoryHUD {
         <div class="tele-card">
           <span class="tele-card__label">实时引力加速度</span>
           <span class="tele-card__val" id="tele-acc">—</span>
-          <span class="tele-card__sub">N 体净加速度</span>
+          <span class="tele-card__sub">瞬时加速度</span>
         </div>
         <div class="tele-card" id="tele-ecc-card">
           <span class="tele-card__label">瞬时偏心率 e</span>
@@ -741,16 +725,14 @@ export class ObservatoryHUD {
         </div>
       </div>
 
-      ${relationHTML}
-
       <div class="spec-list">
-        <div class="spec-row"><span>物理质量</span><span>${massStr}</span></div>
+        <div class="spec-row"><span>物理质量</span><span id="spec-mass">${massStr}</span></div>
         <div class="spec-row"><span>平均半径</span><span>${s.radiusKm.toLocaleString('en-US')} km</span></div>
         <div class="spec-row"><span>自转轴倾角</span><span>${s.obliquityDeg.toFixed(2)}°</span></div>
-        <div class="spec-row"><span>恒星自转周期</span><span>${rotStr}</span></div>
+        <div class="spec-row"><span>自转周期</span><span>${rotStr}</span></div>
         <div class="spec-row"><span>公转周期</span><span>${periodStr}</span></div>
         <div class="spec-row"><span>表面重力 / 逃逸速度</span><span>${s.surfaceGravityMs2.toFixed(2)} m/s² · ${s.escapeVelocityKms.toFixed(2)} km/s</span></div>
-        <div class="spec-row"><span>平均有效温度</span><span>${s.meanTempK} K (${s.meanTempK - 273} °C)</span></div>
+        <div class="spec-row"><span>参考温度</span><span>${s.meanTempK} K (${s.meanTempK - 273} °C)</span></div>
       </div>
 
       <div class="summary-card">
@@ -775,6 +757,7 @@ export class ObservatoryHUD {
         const mode = btn.dataset.cam as CameraMode;
         camBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
         this.scene.setCameraMode(mode);
+        if (innerWidth < 980) this.panel(null);
       });
     });
 
@@ -782,8 +765,7 @@ export class ObservatoryHUD {
     this.inspectorBodyEl.querySelectorAll<HTMLButtonElement>('[data-jump-body]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.jumpBody!;
-        this.scene.focusBody(id);
-        this.selectBody(id, false);
+        this.navigate(id);
       });
     });
   }
@@ -828,36 +810,23 @@ export class ObservatoryHUD {
     }
   }
 
+
   public update(diag: SystemDiagnostics, fps: number): void {
-    const dateFmt = formatJulianDate(diag.julianDate);
-    this.utcEl.textContent = dateFmt.isoDate;
-
-    const sign = this.timeDirection > 0 ? '+' : '-';
-    const speedLabel = !this.isPlaying
-      ? '已暂停'
-      : this.daysPerSec < 0.001
-        ? `${sign}1× 实时`
-        : this.daysPerSec < 1
-          ? `${sign}${(this.daysPerSec * 24).toFixed(0)} 小时/秒`
-          : this.daysPerSec >= 365
-            ? `${sign}${(this.daysPerSec / 365.25).toFixed(1)} 年/秒`
-            : `${sign}${this.daysPerSec.toFixed(0)} 天/秒`;
-
-    this.jdEl.textContent = `${dateFmt.jdText} · ${speedLabel}`;
-
-    // Update conservation monitor
-    this.diagDriftEl.textContent = diag.relativeEnergyDrift.toExponential(2);
-    this.diagEnergyEl.textContent = `${diag.totalEnergyJ.toExponential(2)} J`;
-    this.diagBaryEl.textContent = `${diag.barycenterOffsetSolarRadii.toFixed(2)} R☉`;
-    this.diagFpsEl.textContent = `${Math.round(fps)} FPS · ${diag.lastSubsteps} sub`;
-
-    // Update live right-drawer telemetry for focused body
-    const focusBody = this.physics.bodyMap.get(this.scene.focusedBodyId);
-    if (focusBody) {
-      if (focusBody.spec.id !== this.lastInspectorBodyId) {
-        this.renderInspectorStatic(focusBody);
-      }
-      this.updateLiveTelemetry(focusBody);
+    const date = formatJulianDate(diag.julianDate);
+    this.el('time-utc').textContent = date.isoDate;
+    this.el('time-jd').textContent = date.jdText + '  ·  ' + (!this.isPlaying ? '已暂停' : this.timeDirection > 0 ? '正向' : '倒流');
+    if (this.current === 'left') {
+      this.el('diag-drift').textContent = diag.relativeEnergyDrift.toExponential(2);
+      this.el('diag-energy').textContent = diag.totalEnergyJ.toExponential(2) + ' J';
+      this.el('diag-bary').textContent = diag.barycenterOffsetSolarRadii.toFixed(2) + ' R☉';
+      this.el('diag-fps').textContent = `${Math.round(fps)} FPS · ${diag.lastSubsteps} 步`;
+    }
+    if (this.current === 'ruler') this.updateRuler();
+    const focus = this.physics.bodyMap.get(this.scene.focusedBodyId);
+    if (this.current === 'right' && focus) {
+      if (focus.spec.id !== this.lastInspectorBodyId) this.renderInspectorStatic(focus);
+      this.updateLiveTelemetry(focus);
+      if (focus.spec.id === 'sun') this.el('spec-mass').textContent = this.physics.solarMassMultiplier.toFixed(2) + ' M☉';
     }
   }
 }

@@ -6,19 +6,19 @@ export type ScaleMode = 'observatory' | 'true_orbit' | 'true_size';
 
 export const SCALE_MODE_META: Record<ScaleMode, { labelZh: string; labelEn: string; descZh: string }> = {
   observatory: {
-    labelZh: '观星美学',
+    labelZh: '观星比例',
     labelEn: 'Observatory',
-    descZh: '底层 100% 真实 AU 物理积分，视觉半径采用平滑幂律压缩，兼顾全景美感与精细天体观测。',
+    descZh: '压缩行星间距，放大天体与卫星轨道，方便浏览全景。测量始终使用模拟中的物理距离。',
   },
   true_orbit: {
     labelZh: '真实轨道',
     labelEn: 'True Orbit',
-    descZh: '1:1 严格线性天文单位 (AU) 轨道距离，直观感受内太阳系拥挤与外太阳系的广袤虚空。',
+    descZh: '日心距离按天文单位等比例显示。为方便辨认，天体半径与卫星轨道仍有放大。',
   },
   true_size: {
     labelZh: '真实尺寸',
     labelEn: 'True Size',
-    descZh: '所有天体严格按真实物理半径比例呈现（太阳直径 = 109 倍地球直径），直观对比行星体量。',
+    descZh: '太阳和八大行星按物理半径等比例显示。轨道间距经过压缩，小天体设有最小可见尺寸。',
   },
 };
 
@@ -38,6 +38,20 @@ export function mapHeliocentricDistance(rAU: number, mode: ScaleMode): number {
   }
   // Observatory mode: graceful monotonic radial mapping
   return 16.0 * Math.pow(rAU, 0.52) + 4.5 * Math.log(1 + 2.2 * rAU);
+}
+
+/** Inverse of the monotonic distance mapping, used only when picking a well. */
+export function radialDistanceAU(sceneRadius: number, mode: ScaleMode): number {
+  if (sceneRadius <= 0) return 0;
+  if (mode === 'true_orbit') return sceneRadius / 34;
+  let lo = 0, hi = 1;
+  while (mapHeliocentricDistance(hi, mode) < sceneRadius) hi *= 2;
+  for (let i = 0; i < 36; i++) {
+    const mid = (lo + hi) / 2;
+    if (mapHeliocentricDistance(mid, mode) < sceneRadius) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }
 
 /**
@@ -118,9 +132,9 @@ export function mapMoonRelativeVec3(
  */
 export function getFocusCameraDistance(spec: CelestialBodySpec, mode: ScaleMode): number {
   const r = getBodyVisualRadius(spec, mode);
-  if (spec.id === 'sun') return Math.max(20, r * 4.6);
-  if (spec.hasRings) return Math.max(4.5, r * 6.2);
+  if (spec.id === 'sun') return r * 4.6;
+  if (spec.hasRings) return r * 6.2;
   if (spec.category === 'comet') return Math.max(4.5, r * 14.0);
-  if (spec.category === 'moon') return Math.max(1.2, r * 5.2);
-  return Math.max(1.4, r * 4.4);
+  if (spec.category === 'moon') return Math.max(0.19, r * 5.2);
+  return Math.max(0.19, r * 4.4);
 }

@@ -1,4 +1,6 @@
 import './styles/observatory.css';
+import './styles/arrival.css';
+import { Arrival } from './ui/Arrival';
 import { dateToJulianDate } from './physics/constants';
 import { SimulationClock } from './physics/clock';
 import { SolarSystemPhysics } from './physics/integrator';
@@ -9,7 +11,6 @@ function bootstrap(): void {
   const canvasRoot = document.getElementById('canvas-root');
   const labelLayer = document.getElementById('label-layer');
   const hudRoot = document.getElementById('hud-root');
-  const loader = document.getElementById('loader');
 
   if (!canvasRoot || !labelLayer || !hudRoot) {
     throw new Error('Missing required mount containers.');
@@ -23,7 +24,10 @@ function bootstrap(): void {
     hud?.selectBody(selectedId, true);
   });
 
-  hud = new ObservatoryHUD(hudRoot, physics, scene);
+  scene.resetOverview(true);
+  const arrival = new Arrival(scene);
+  hud = new ObservatoryHUD(hudRoot, physics, scene, arrival);
+  if (arrival.active) scene.prepareArrival();
 
   // Foreground-accurate frame clock (unbiased low-FPS tracking & clean background-tab recovery)
   const clock = new SimulationClock(1.5);
@@ -31,24 +35,14 @@ function bootstrap(): void {
     clock.setDocumentHidden(document.hidden);
   });
 
-  // Initial graceful solar system framing
-  scene.focusBody('sun', true);
-
   // Expose debug handle for automated verification & power users
   (window as unknown as Record<string, unknown>).__HELIOS__ = {
     physics,
     scene,
     hud,
     clock,
+    arrival,
   };
-
-  // Smoothly dismiss loader once first frame renders
-  requestAnimationFrame(() => {
-    scene.render(0.016);
-    if (loader) {
-      setTimeout(() => loader.classList.add('is-hidden'), 180);
-    }
-  });
 
   let hudAccumulator = 0;
 
@@ -57,7 +51,7 @@ function bootstrap(): void {
 
     const tick = clock.tick(
       now,
-      Boolean(hud && hud.isPlaying),
+      Boolean(hud && hud.isPlaying && !arrival.active),
       hud ? hud.daysPerSec : 0,
       hud ? hud.timeDirection : 1
     );
@@ -68,7 +62,10 @@ function bootstrap(): void {
     }
 
     // Render 3D scene & post-processing (visual damping delta clamped separately from physics)
-    scene.render(tick.visualDtSec);
+    arrival.advance(tick.foregroundDtSec);
+    if (!arrival.active) hud?.advance(tick.foregroundDtSec);
+    if (!arrival.active) scene.sampleFrame(tick.foregroundDtSec);
+    if (arrival.needsSceneFrame) scene.render(tick.visualDtSec);
 
     // Refresh HUD telemetry at ~16 Hz (or immediately on low-FPS frames)
     hudAccumulator += tick.foregroundDtSec > 0 ? tick.foregroundDtSec : tick.visualDtSec;
@@ -89,6 +86,11 @@ try {
   const statusEl = document.getElementById('loader-status');
   if (statusEl) {
     const msg = err instanceof Error ? err.message : String(err);
-    statusEl.innerHTML = `WebGL 初始化失败：${msg} · <a href="?v=${Date.now()}" style="color:#f5b963;text-decoration:underline;">点击重试</a>`;
+    const link = document.createElement('a');
+    link.href = '?v=' + Date.now();
+    link.textContent = '重新加载';
+    statusEl.textContent = '请检查浏览器的 WebGL 2 与硬件加速设置。' + msg + '　';
+    statusEl.append(link);
+    document.getElementById('skip-intro')?.setAttribute('hidden', '');
   }
 }

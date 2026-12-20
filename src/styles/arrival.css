@@ -1,0 +1,64 @@
+.loader {
+  background: transparent;
+  color: white;
+  transition: opacity .25s, visibility .25s;
+}
+.loader::before, #transit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.loader::before {
+  content: "";
+  opacity: var(--veil, 1);
+  background:
+    radial-gradient(ellipse at 50% 45%, #06091780 8%, #060b1c7a 45%, #020410fa 88%),
+    linear-gradient(125deg, #142741da 0%, #090b19c9 35%, #140f20d4 68%, #070919fa 100%),
+    url('/assets/milkyway_2020_4k.jpg') 38% 50% / cover, #03050b;
+}
+.loader.is-hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+.loader__lockup { position: relative; text-align: center; margin-bottom: 3vh; }
+.loader__title { text-shadow: 0 0 42px #c5daff57; }
+.loader__sub { color: #ffdda3; font-size: 12px; line-height: 1.7; margin: 16px 0 0; padding: 0 24px; }
+.loader a { color: white; text-decoration: underline; }
+#skip-intro:hover { border-color: #ffe1a5; color: #ffe1a5; }
+.eclipse {
+  position: relative;
+  width: clamp(90px, 14vmin, 170px);
+  aspect-ratio: 1;
+  margin: 0 auto clamp(38px, 6vh, 76px);
+  border-radius: 100%;
+  background: linear-gradient(135deg, #0e1320, #040716 68%);
+  box-shadow: inset -1px 1px 1px #ffecbb63, 2px -1px 2px #ffdb92, 4px -4px 18px #ffa42e6b, 14px -16px 85px #ffb24f3d;
+}
+.eclipse::after, .eclipse::before {
+  content: "";
+  position: absolute;
+  inset: 32% -39%;
+  transform: rotate(-26deg);
+  border: 1px solid #fbdca288;
+  border-top-color: transparent;
+  border-radius: 100%;
+}
+.eclipse::after { inset: -15%; border: 1px solid #fbdca227; }
+.eclipse i { position: absolute; inset: 0; animation: transit 5.2s ease-in-out both; }
+.eclipse i::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: calc(50% - 4px);
+  width: 8px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fffefa;
+  box-shadow: 0 0 7px 3px white, 0 0 19px 9px #ffbb66, 0 0 80px 32px #fa93494a;
+}
+@keyframes transit { from { transform: rotate(-50deg); } to { transform: rotate(135deg); } }
+#label-layer, #hud-root { transition: opacity .82s ease-out; }
+.arriving #label-layer, .arriving #hud-root { opacity: 0; visibility: hidden; transition: none; }
+@media(prefers-reduced-motion: reduce) {
+  .eclipse i { animation: none; }
+  #label-layer, #hud-root, .loader { transition: none; }
+}

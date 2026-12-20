@@ -17,6 +17,7 @@ import {
   getElementsForEpoch,
   keplerToCartesian,
 } from './ephemeris';
+import { rotationAtEpoch } from './rotation';
 
 /**
  * 4th-Order Yoshida Symplectic Integrator Coefficients
@@ -27,6 +28,16 @@ const W1 = 1 / (2 - CBRT2);
 const W0 = -CBRT2 / (2 - CBRT2);
 const YOSHIDA_C = [W1 / 2, (W0 + W1) / 2, (W0 + W1) / 2, W1 / 2] as const;
 const YOSHIDA_D = [W1, W0, W1] as const;
+const SOFTENING_SQ = 1e-10; // (10^-5 AU)^2, about 1,496 km of softening
+
+function updateMoonAcceleration(moon: SimulationBody, mu: number): void {
+  const r = moon.relPos;
+  const r2 = r.x * r.x + r.y * r.y + r.z * r.z;
+  const a = -mu / Math.max(1e-24, r2 * Math.sqrt(r2));
+  moon.acc.x = a * r.x;
+  moon.acc.y = a * r.y;
+  moon.acc.z = a * r.z;
+}
 
 export interface BodyTelemetry {
   distanceAU: number;
@@ -127,6 +138,7 @@ export class SolarSystemPhysics {
     this.bodies = [];
     this.bodyMap.clear();
     this.customBodyCounter = 0;
+    this.lastSubsteps = 0;
     this.sweepWedges = [];
     this.activeSweepWedge = null;
     this.lastSweepRelPos = null;
@@ -153,7 +165,7 @@ export class SolarSystemPhysics {
         acc: { x: 0, y: 0, z: 0 },
         relPos: { x: 0, y: 0, z: 0 },
         relVel: { x: 0, y: 0, z: 0 },
-        rotationAngle: 0,
+        rotationAngle: rotationAtEpoch(spec.id, this.julianDate) ?? 0,
         trail: [{ ...pos }],
         trailAccumulator: 0,
         telemetry: this.emptyTelemetry(),
@@ -196,6 +208,7 @@ export class SolarSystemPhysics {
         trailAccumulator: 0,
         telemetry: this.emptyTelemetry(),
       };
+      updateMoonAcceleration(body, muLocal);
       this.bodies.push(body);
       this.bodyMap.set(spec.id, body);
     }
@@ -235,8 +248,21 @@ export class SolarSystemPhysics {
     if (sun) {
       sun.massSolar = this.solarMassMultiplier;
     }
-    // Reset energy conservation reference since external parameter changed
+    this.recomputeForces();
+  }
+
+  public setForces(mutual: boolean, relativity: boolean): void {
+    this.enableMutualGravity = mutual;
+    this.enableGeneralRelativity = relativity;
+    this.recomputeForces();
+  }
+
+  // A paused simulation must still show the effect of editing the experiment.
+  private recomputeForces(): void {
+    this.computeAccelerations(this.getHeliocentricBodies());
     this.energyInitialized = false;
+    this.updateAllTelemetry();
+    this.computeDiagnostics();
   }
 
   public getHeliocentricBodies(): SimulationBody[] {
@@ -270,7 +296,8 @@ export class SolarSystemPhysics {
     for (const b of primary) {
       b.pos.x -= cx; b.pos.y -= cy; b.pos.z -= cz;
       b.vel.x -= vx; b.vel.y -= vy; b.vel.z -= vz;
-      b.trail = [{ ...b.pos }];
+      // Keep the initial sample heliocentric for orbit and trail alignment.
+      if (b.spec.id === 'sun') b.trail = [{ ...b.pos }];
     }
   }
 
@@ -324,7 +351,7 @@ export class SolarSystemPhysics {
         radiusKm: 18,
         color: '#80f5ff',
         orbitColor: '#66e6ff',
-        desc: '高能注入的实验彗星，其轨道与彗尾实时响应太阳引力与辐射压。',
+        desc: '实验彗星沿计算轨道运动。离子尾指向背日方向，尘埃尾随彗星的运动弯曲。',
       },
       rogue_planet: {
         labelZh: `流浪巨行星 #${this.customBodyCounter}`,
@@ -371,15 +398,14 @@ export class SolarSystemPhysics {
       relPos: { x: 0, y: 0, z: 0 },
       relVel: { x: 0, y: 0, z: 0 },
       rotationAngle: 0,
-      trail: [{ ...pos }],
+      trail: [{ x: pos.x - sun.pos.x, y: pos.y - sun.pos.y, z: pos.z - sun.pos.z }],
       trailAccumulator: 0,
       telemetry: this.emptyTelemetry(),
     };
 
     this.bodies.push(body);
     this.bodyMap.set(spec.id, body);
-    this.energyInitialized = false;
-    this.updateAllTelemetry();
+    this.recomputeForces();
     return body;
   }
 
@@ -388,7 +414,8 @@ export class SolarSystemPhysics {
     for (const key of Array.from(this.bodyMap.keys())) {
       if (key.startsWith('custom_')) this.bodyMap.delete(key);
     }
-    this.energyInitialized = false;
+    if (this.sweepBodyId?.startsWith('custom_')) this.setSweepBody(null);
+    this.recomputeForces();
   }
 
   /**
@@ -403,7 +430,7 @@ export class SolarSystemPhysics {
     }
 
     const sun = bodies[0]; // Sun is always index 0
-    const softSq = 1e-10; // ~1.5 km softening prevents singularity on extreme close encounters
+    const softSq = SOFTENING_SQ;
 
     if (this.enableMutualGravity) {
       // Full O(N^2) pairwise Newtonian gravity (Newton's 3rd law symmetric)
@@ -450,7 +477,7 @@ export class SolarSystemPhysics {
     }
 
     // 1PN Post-Newtonian General Relativity correction around the Sun (Schwarzschild geodesic)
-    // Produces Mercury's exact 42.98"/century relativistic perihelion advance.
+    // Approximate solar term only. The diagnostics track Newtonian energy.
     if (this.enableGeneralRelativity && sun) {
       const muSun = G_ASTRO * sun.massSolar;
       const coeffBase = muSun / C_AU_PER_DAY_SQ;
@@ -578,18 +605,14 @@ export class SolarSystemPhysics {
       moon.vel.y = parent.vel.y + local.vel.y;
       moon.vel.z = parent.vel.z + local.vel.z;
 
-      const r2 = local.pos.x * local.pos.x + local.pos.y * local.pos.y + local.pos.z * local.pos.z;
-      const invR3 = 1 / (r2 * Math.sqrt(r2) + 1e-18);
-      moon.acc.x = -muLocal * local.pos.x * invR3;
-      moon.acc.y = -muLocal * local.pos.y * invR3;
-      moon.acc.z = -muLocal * local.pos.z * invR3;
+      updateMoonAcceleration(moon, muLocal);
     }
 
     // Update axial rotations & trajectory trail history
     const dtHours = deltaDays * 24;
     for (const b of this.bodies) {
       if (b.spec.rotationPeriodHours !== 0) {
-        b.rotationAngle =
+        b.rotationAngle = rotationAtEpoch(b.spec.id, this.julianDate) ??
           (b.rotationAngle + (dtHours / b.spec.rotationPeriodHours) * TWO_PI) % TWO_PI;
       }
 
@@ -604,7 +627,9 @@ export class SolarSystemPhysics {
 
       if (b.trailAccumulator >= sampleInterval) {
         b.trailAccumulator = 0;
-        const point = b.spec.category === 'moon' ? { ...b.relPos } : { ...b.pos };
+        const sun = this.bodyMap.get('sun')!;
+        const point = b.spec.category === 'moon' ? { ...b.relPos } : b === sun ? { ...b.pos } :
+          { x: b.pos.x - sun.pos.x, y: b.pos.y - sun.pos.y, z: b.pos.z - sun.pos.z };
         b.trail.push(point);
         const maxLen = b.spec.category === 'comet' || b.spec.category === 'custom' ? 600 : 320;
         if (b.trail.length > maxLen) {
@@ -752,11 +777,20 @@ export class SolarSystemPhysics {
   private updateAllTelemetry(): void {
     const sun = this.bodyMap.get('sun');
     if (!sun) return;
+    const bary = this.getBarycenterAU();
+    let px = 0, py = 0, pz = 0, mass = 0;
+    for (const b of this.bodies) {
+      if (b.spec.category === 'moon') continue;
+      mass += b.massSolar;
+      px += b.massSolar * b.vel.x;
+      py += b.massSolar * b.vel.y;
+      pz += b.massSolar * b.vel.z;
+    }
 
     for (const b of this.bodies) {
       if (b.spec.id === 'sun') {
-        const r = Math.hypot(b.pos.x, b.pos.y, b.pos.z);
-        const v = Math.hypot(b.vel.x, b.vel.y, b.vel.z);
+        const r = Math.hypot(b.pos.x - bary.x, b.pos.y - bary.y, b.pos.z - bary.z);
+        const v = Math.hypot(b.vel.x - px / mass, b.vel.y - py / mass, b.vel.z - pz / mass);
         const a = Math.hypot(b.acc.x, b.acc.y, b.acc.z);
         b.telemetry = {
           distanceAU: r,
@@ -848,6 +882,9 @@ export class SolarSystemPhysics {
 
   public computeDiagnostics(): SystemDiagnostics {
     const primary = this.getHeliocentricBodies();
+    // In the central-force experiment the Sun coasts at constant velocity.
+    // Measure energy and angular momentum in its inertial frame.
+    const origin = this.enableMutualGravity ? null : primary[0];
     let kinetic = 0;
     let potential = 0;
     let lx = 0, ly = 0, lz = 0;
@@ -856,24 +893,27 @@ export class SolarSystemPhysics {
 
     for (let i = 0; i < primary.length; i++) {
       const bi = primary[i];
-      const v2 = bi.vel.x * bi.vel.x + bi.vel.y * bi.vel.y + bi.vel.z * bi.vel.z;
+      const vx = bi.vel.x - (origin?.vel.x ?? 0), vy = bi.vel.y - (origin?.vel.y ?? 0), vz = bi.vel.z - (origin?.vel.z ?? 0);
+      const x = bi.pos.x - (origin?.pos.x ?? 0), y = bi.pos.y - (origin?.pos.y ?? 0), z = bi.pos.z - (origin?.pos.z ?? 0);
+      const v2 = vx * vx + vy * vy + vz * vz;
       kinetic += 0.5 * bi.massSolar * v2;
 
-      lx += bi.massSolar * (bi.pos.y * bi.vel.z - bi.pos.z * bi.vel.y);
-      ly += bi.massSolar * (bi.pos.z * bi.vel.x - bi.pos.x * bi.vel.z);
-      lz += bi.massSolar * (bi.pos.x * bi.vel.y - bi.pos.y * bi.vel.x);
+      lx += bi.massSolar * (y * vz - z * vy);
+      ly += bi.massSolar * (z * vx - x * vz);
+      lz += bi.massSolar * (x * vy - y * vx);
 
       totalMass += bi.massSolar;
       cx += bi.massSolar * bi.pos.x;
       cy += bi.massSolar * bi.pos.y;
       cz += bi.massSolar * bi.pos.z;
 
+      if (origin && i > 0) continue;
       for (let j = i + 1; j < primary.length; j++) {
         const bj = primary[j];
         const dx = bj.pos.x - bi.pos.x;
         const dy = bj.pos.y - bi.pos.y;
         const dz = bj.pos.z - bi.pos.z;
-        const r = Math.hypot(dx, dy, dz) + 1e-12;
+        const r = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFTENING_SQ);
         potential -= (G_ASTRO * bi.massSolar * bj.massSolar) / r;
       }
     }
